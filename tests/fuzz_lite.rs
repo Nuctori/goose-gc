@@ -69,7 +69,10 @@ fn fuzz_random_ffi_sequence() {
                         // import（随机 handle，含零值）
                         let scope = gn_scope_enter(nest);
                         let h = if handles.is_empty() || rng.usize(2) == 0 {
-                            gn_handle_t { addr: 0, generation: 0 }
+                            gn_handle_t {
+                                addr: 0,
+                                generation: 0,
+                            }
                         } else {
                             handles[rng.usize(handles.len())]
                         };

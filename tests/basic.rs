@@ -28,9 +28,12 @@ fn cycle_survives_collect() {
     });
 
     nest.collect(); // a 经 Handle（weak）存活？—— 不：Handle 不保活，a 此刻无 Root！
-    // a 在 collect 时不可达（guard 已注销，Handle 是弱引用）→ a、b 均被回收。
-    // 验证弱引用语义：with 返回 None（D2）。
-    assert!(nest.with(&h, |_| {}).is_none(), "弱引用：collect 后 Handle 应失效");
+                    // a 在 collect 时不可达（guard 已注销，Handle 是弱引用）→ a、b 均被回收。
+                    // 验证弱引用语义：with 返回 None（D2）。
+    assert!(
+        nest.with(&h, |_| {}).is_none(),
+        "弱引用：collect 后 Handle 应失效"
+    );
 
     nest.destroy();
 }
@@ -95,7 +98,10 @@ fn string_field_released_on_sweep() {
     let mut nest = Nest::new("str");
     // scope 内分配，guard drop 后无 Root
     nest_scope!(nest, |scope| {
-        let _s = scope.alloc(WithStr { name: "Alice".into(), id: 1 });
+        let _s = scope.alloc(WithStr {
+            name: "Alice".into(),
+            id: 1,
+        });
     });
     nest.collect(); // sweep：drop_fn 释放 String 缓冲
     assert_eq!(nest.live_count(), 0);
@@ -115,7 +121,7 @@ fn destroy_is_idempotent() {
     });
     nest.destroy();
     nest.destroy(); // 二次调用 no-op
-    // Drop 兜底：不 double-free（此处 nest 已 destroyed，Drop 检查标志）
+                    // Drop 兜底：不 double-free（此处 nest 已 destroyed，Drop 检查标志）
 }
 
 /// M4/CR-1：忘记 destroy 时 Drop 兜底（不 double-free）。

@@ -3,3 +3,5 @@ ctest/ctest.exe
 ctest/goose.dll
 *.exe
 *.pdb
+.pi/
+.pi-subagents/

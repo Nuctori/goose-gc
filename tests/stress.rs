@@ -51,6 +51,33 @@ fn stress_mixed_sizes_with_roots() {
     nest.destroy();
 }
 
+/// MD-3：混合对齐/尺寸 churn——碎片化不导致 OOM（8MB 堆）。
+#[test]
+fn stress_mixed_alignment_churn() {
+    #[allow(dead_code)]
+    #[repr(align(64))]
+    struct Aligned64([u8; 64]);
+    let mut nest = Nest::new("mixed_align");
+    for i in 0..5000u64 {
+        nest_scope!(nest, |s| {
+            match i % 3 {
+                0 => {
+                    let _ = s.alloc(i); // 16B
+                }
+                1 => {
+                    let _ = s.alloc([i; 8]); // 64B
+                }
+                _ => {
+                    let _ = s.alloc(Aligned64([0; 64])); // align 64
+                }
+            }
+        });
+        nest.collect();
+    }
+    assert_eq!(nest.live_count(), 0, "混合对齐 churn 后应无泄漏");
+    nest.destroy();
+}
+
 /// String 字段反复分配/释放：验证 drop_fn 释放全局堆缓冲无泄漏崩溃。
 #[test]
 fn stress_string_fields() {

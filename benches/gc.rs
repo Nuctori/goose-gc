@@ -58,6 +58,9 @@ fn main() {
     const OBJS: usize = 50_000;
     println!("== GOOSE 基准（release）==");
     println!("alloc 吞吐（{N} × 16B）: {:.0} obj/s", bench_alloc(N));
-    println!("collect STW（{OBJS} 存活）: {:.3} ms", bench_collect_pause(OBJS) * 1e3);
+    println!(
+        "collect STW（{OBJS} 存活）: {:.3} ms",
+        bench_collect_pause(OBJS) * 1e3
+    );
     println!("churn（10×{N}）: {:.0} obj/s", bench_churn(10, N));
 }

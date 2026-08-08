@@ -10,13 +10,16 @@
  *    dtor 内不得访问其他巢内对象、不得调用 gn_ 任何函数
  *  - gn_scope_exit 调用一次，调用后 scope 失效
  *  - gn_nest_destroy 调用一次：释放堆、全部句柄与 scope 失效；
- *    destroy 之后任何 gn_ 调用安全返回 NULL/no-op（不崩溃）
+ *    destroy 后：已存在的 scope 的 alloc/import/exit 安全返回 NULL/no-op；
+ *    **不得再调用**以 nest 指针为参数的 API（collect/live_count/usage/scope_enter/root_register/root_unregister）
+ *  - **Nest/scope 非线程安全**：单 Nest 限单线程（多线程各自独立 Nest）
  *  - 巢内指针必须以 16 字节对齐偏移存储（保守扫描要求）
  *  - gn_alloc 的 payload 对齐上限 16 字节（对齐 >16 的 C 类型需自行填充）
  *  - gn_nest_new 的 name 必须为 NUL 终止（可传 NULL）
  *
  * 错误约定：gn_alloc/gn_alloc_dtor/gn_import/gn_nest_new 失败返回 NULL；
- *           gn_root_register 失败返回 0；其余 void 函数在非法状态为 no-op。
+ *           gn_root_register 失败返回 0；堆满/超限同样返回 NULL（不 abort）；
+ *           其余 void 函数在非法状态为 no-op。
  */
 #ifndef GOOSE_H
 #define GOOSE_H

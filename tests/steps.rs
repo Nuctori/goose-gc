@@ -30,9 +30,7 @@ fn c_alloc_collect() {
 #[test]
 fn d_alloc_export_with() {
     let mut nest = Nest::new("d");
-    let h = nest_scope!(nest, |s| {
-        s.alloc(String::from("hi")).export()
-    });
+    let h = nest_scope!(nest, |s| { s.alloc(String::from("hi")).export() });
     nest.with(&h, |gc| gc.with(|s| assert_eq!(s.as_str(), "hi")));
     nest.collect();
     nest.destroy();

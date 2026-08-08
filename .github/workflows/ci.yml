@@ -10,21 +10,15 @@ env:
 
 jobs:
   test:
-    name: test + clippy + Miri + C 集成
+    name: test + clippy + C 集成（ubuntu）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust (stable + nightly)
-        uses: dtolnay/rust-toolchain@master
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
           components: clippy, rustfmt
-
-      - name: Install nightly + Miri
-        uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: miri, rust-src
 
       - name: fmt
         run: cargo fmt --check
@@ -34,11 +28,6 @@ jobs:
 
       - name: test (release)
         run: cargo test --release
-
-      - name: Miri (Tree Borrows)
-        run: |
-          MIRIFLAGS="-Zmiri-tree-borrows" cargo +nightly miri test --lib \
-            --test basic --test c_api --test p1 --test smoke --test steps
 
       - name: Build cdylib
         run: cargo build --release
@@ -51,3 +40,52 @@ jobs:
 
       - name: bench 冒烟
         run: cargo bench --bench gc
+
+  miri:
+    name: Miri（Tree Borrows，nightly）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nightly + Miri
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+
+      - name: Miri（Tree Borrows）
+        run: |
+          MIRIFLAGS="-Zmiri-tree-borrows" cargo +nightly miri test --lib \
+            --test basic --test c_api --test p1 --test smoke --test steps
+
+  windows:
+    name: Windows（test + cdylib + C 集成）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: test (release)
+        run: cargo test --release
+
+      - name: Build cdylib (MSVC)
+        run: cargo build --release
+
+      - name: Setup MSYS2 (mingw gcc)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+
+      - name: C 集成测试（gcc 链接 goose.dll via dlltool）
+        shell: msys2 {0}
+        run: |
+          cd /d/goose
+          dlltool -d target/release/goose.def -l target/release/libgoose.a -D goose.dll
+          gcc -std=c11 -Wall -Wextra -I include ctest/main.c \
+              -L target/release -lgoose -o ctest/ctest.exe
+          cp target/release/goose.dll ctest/
+          ./ctest/ctest.exe

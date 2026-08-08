@@ -39,11 +39,13 @@ unsafe impl Send for NestPtr {}
 
 /// 全局 Nest 注册表（nest_id → NestPtr）。destroy 时移除；scope 经 nest_id 解析，
 /// destroy 后 scope 操作查表 miss → 安全返回（MD-2，无泄漏）。
-static NESTS: LazyLock<Mutex<HashMap<u64, NestPtr>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static NESTS: LazyLock<Mutex<HashMap<u64, NestPtr>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn register_nest(n: &Nest) {
-    NESTS.lock().unwrap().insert(n.id(), NestPtr(n as *const Nest as *mut Nest));
+    NESTS
+        .lock()
+        .unwrap()
+        .insert(n.id(), NestPtr(n as *const Nest as *mut Nest));
 }
 
 fn unregister_nest(id: u64) {
@@ -99,7 +101,11 @@ pub unsafe extern "C" fn gn_nest_new(name: *const c_char, cap: usize) -> *mut gn
         } else {
             CStr::from_ptr(name).to_string_lossy().into_owned()
         };
-        let cap = if cap == 0 { crate::nest::DEFAULT_CAP } else { cap };
+        let cap = if cap == 0 {
+            crate::nest::DEFAULT_CAP
+        } else {
+            cap
+        };
         let nest = match Nest::try_with_capacity(&name_owned, cap) {
             Some(n) => n,
             None => return std::ptr::null_mut(),
@@ -115,8 +121,9 @@ pub unsafe extern "C" fn gn_nest_new(name: *const c_char, cap: usize) -> *mut gn
 }
 
 /// 拆巢。语义 = free（调用一次）：释放堆资源与句柄。
-/// 之后：scope/alloc/import/root 相关操作经注册表查不到 → 安全返回 NULL/no-op；
-/// 直接传本指针的 API（collect/live_count/usage）不得再调用（free 后 use）。
+/// destroy 之后：**已存在**的 scope 的 alloc/import/exit 经注册表查不到 → 安全返回 NULL/no-op；
+/// **不得再调用**：以 nest 指针为参数的 API（collect/live_count/usage/scope_enter/root_register/root_unregister）
+/// 及二次 destroy（free 后 use）。
 ///
 /// # Safety
 /// `nest` 必须是 [`gn_nest_new`] 返回的指针，调用一次。
@@ -249,8 +256,8 @@ pub unsafe extern "C" fn gn_alloc_dtor(
         if !nest.is_alive() {
             return std::ptr::null_mut();
         }
-        // HR-1/H-2：size 预检（上限 = 堆容量 - 头/对齐余量），溢出/超限返回 NULL
-        if size > nest.capacity() - 64 {
+        // HR-1/H-2：size 预检（堆可用空间），溢出/超限/堆满返回 NULL
+        if size > nest.available() {
             return std::ptr::null_mut();
         }
         let drop_fn = dtor.map(DropKind::C);
@@ -269,7 +276,10 @@ pub unsafe extern "C" fn gn_alloc_dtor(
 #[no_mangle]
 pub unsafe extern "C" fn gn_export(scope: *mut gn_scope_t, ptr: *mut u8) -> gn_handle_t {
     gn_guard!({
-        let zero = gn_handle_t { addr: 0, generation: 0 };
+        let zero = gn_handle_t {
+            addr: 0,
+            generation: 0,
+        };
         if scope.is_null() || ptr.is_null() {
             return zero;
         }
@@ -284,7 +294,10 @@ pub unsafe extern "C" fn gn_export(scope: *mut gn_scope_t, ptr: *mut u8) -> gn_h
         match nest.resolve_addr(addr) {
             Some((id, gen)) if id != 0 => {
                 let _ = id;
-                gn_handle_t { addr: addr as u64, generation: gen }
+                gn_handle_t {
+                    addr: addr as u64,
+                    generation: gen,
+                }
             }
             _ => zero,
         }

@@ -56,8 +56,14 @@ fn high_alignment_types() {
     }
     let mut nest = Nest::new("align");
     nest_scope!(nest, |s| {
-        let a = s.alloc(Aligned { data: [1u8; 64], next: None });
-        let b = s.alloc(Aligned { data: [2u8; 64], next: None });
+        let a = s.alloc(Aligned {
+            data: [1u8; 64],
+            next: None,
+        });
+        let b = s.alloc(Aligned {
+            data: [2u8; 64],
+            next: None,
+        });
         a.with_mut(|a| a.next = Some(unsafe { b.as_ptr() }));
         a.with(|a| {
             assert!(a.next.is_some());
@@ -155,7 +161,9 @@ fn with_reentrant_two_handles() {
         let b = s.alloc(2u64);
         (a.export(), b.export())
     });
-    let sum = nest.with(&h1, |g1| g1.with(|a| nest.with(&h2, |g2| g2.with(|b| a + b))));
+    let sum = nest.with(&h1, |g1| {
+        g1.with(|a| nest.with(&h2, |g2| g2.with(|b| a + b)))
+    });
     assert_eq!(sum, Some(Some(3)));
     nest.collect();
     nest.destroy();

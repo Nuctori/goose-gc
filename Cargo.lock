@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "goose"
+name = "goose-gc"
 version = "0.1.0"

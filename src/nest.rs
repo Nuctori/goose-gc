@@ -3,7 +3,7 @@
 //! P1 落地项：
 //! - mmap 专用堆（`ffi::alloc_pages`），固定容量，超限 panic（堆不可移动）
 //! - free-list 复用 + generation 递增（地址复用 → 旧 Handle 失效，H-4/H-5）
-//! - 高对齐类型支持（M-7）：[pad][Header(32)][payload]，header 紧邻 payload
+//! - 高对齐类型支持（M-7）：[pad][Header(40)][payload]，header 紧邻 payload
 //! - `alloc_with` 逐字段初始化（CR-2）；`alloc(val)` 保留但标注整值拷贝风险
 //! - `enter(&self)`：嵌套 scope 合法（guard 共享借用 + collect(&mut self) 仍被借用检查拦截）
 
@@ -58,6 +58,8 @@ pub(crate) struct NestInner {
     /// 外部 pin（root 登记 / import / with 临时 pin），**引用计数**（HR-2/HI-C：
     /// 各自 +1、对应 -1，归零才删——with/import/root_register 互不抹除）。
     pub pins: HashMap<u64, usize>,
+    /// 对象级借用标志（HR-1/HD-2）：id → 活跃借用（0=无，1=读，2=写独占）。
+    pub borrows: HashMap<u64, u8>,
     /// 上次 collect 的 mark 统计（误标观测，leak_report）。
     pub last_stats: crate::scan::MarkStats,
     pub next_id: u64,
@@ -100,6 +102,7 @@ impl Nest {
                 id_index: HashMap::new(),
                 roots: HashSet::new(),
                 pins: HashMap::new(),
+                borrows: HashMap::new(),
                 last_stats: crate::scan::MarkStats::default(),
                 next_id: 1, // id 从 1 开始：0 保留为 C 侧失败哨兵
                 destroyed: false,
@@ -107,14 +110,40 @@ impl Nest {
         })
     }
 
+    /// 对象级借用开始（HR-1/HD-2：同一对象禁止并发写或 写+读）。
+    pub(crate) fn begin_borrow(&self, id: u64, write: bool) {
+        let mut b = self.inner.borrow_mut();
+        let e = b.borrows.entry(id).or_insert(0);
+        if write {
+            assert!(*e == 0, "GOOSE: 同一对象并发写访问（对象级借用，HR-1）");
+            *e = 2;
+        } else {
+            assert!(*e != 2, "GOOSE: 同一对象并发读写访问（对象级借用，HR-1）");
+            *e += 1;
+        }
+    }
+
+    /// 对象级借用结束（panic 路径也保证调用）。
+    pub(crate) fn end_borrow(&self, id: u64, write: bool) {
+        let mut b = self.inner.borrow_mut();
+        let e = b.borrows.entry(id).or_insert(0);
+        if write {
+            *e = 0;
+        } else {
+            *e = e.saturating_sub(1);
+        }
+    }
+
+    /// 可用堆空间（cap - bump + free-list 总量；C 侧堆满预检，H2）。
+    pub(crate) fn available(&self) -> usize {
+        let b = self.inner.borrow();
+        let free: usize = b.free_list.iter().map(|f| f.size).sum();
+        b.cap.saturating_sub(b.bump) + free
+    }
+
     /// Nest 是否存活（未 destroy）。C 侧 destroy 后操作守卫（MD-2）。
     pub(crate) fn is_alive(&self) -> bool {
         !self.inner.borrow().destroyed
-    }
-
-    /// 堆容量（字节）。
-    pub(crate) fn capacity(&self) -> usize {
-        self.inner.borrow().cap
     }
 
     /// Nest 唯一标识（Handle 跨巢校验，HR-3）。
@@ -139,7 +168,8 @@ impl Nest {
     /// 推荐用 [`Self::alloc_with`] 逐字段初始化）。
     pub fn alloc<T>(&self, val: T) -> GC<'_, T> {
         let drop_fn = Self::drop_fn_of::<T>();
-        let (obj, payload, total, gen) = self.alloc_block(std::mem::align_of::<T>(), std::mem::size_of::<T>(), drop_fn);
+        let (obj, payload, total, gen) =
+            self.alloc_block(std::mem::align_of::<T>(), std::mem::size_of::<T>(), drop_fn);
         unsafe { std::ptr::write(payload as *mut T, val) };
         self.register(obj, payload, total, gen, payload as *mut T)
     }
@@ -151,7 +181,8 @@ impl Nest {
         F: FnOnce(&mut MaybeUninit<T>),
     {
         let drop_fn = Self::drop_fn_of::<T>();
-        let (obj, payload, total, gen) = self.alloc_block(std::mem::align_of::<T>(), std::mem::size_of::<T>(), drop_fn);
+        let (obj, payload, total, gen) =
+            self.alloc_block(std::mem::align_of::<T>(), std::mem::size_of::<T>(), drop_fn);
         let slot = unsafe { &mut *(payload as *mut MaybeUninit<T>) };
         f(slot);
         self.register(obj, payload, total, gen, payload as *mut T)
@@ -232,7 +263,15 @@ impl Nest {
                 inner.free_list.sort_by_key(|b| b.addr);
             }
             let payload = obj + header_off + Header::SIZE;
-            Self::init_block(&mut inner, obj, header_off, total, payload_size, gen, drop_fn);
+            Self::init_block(
+                &mut inner,
+                obj,
+                header_off,
+                total,
+                payload_size,
+                gen,
+                drop_fn,
+            );
             return (obj, payload, total, gen);
         }
 
@@ -266,11 +305,18 @@ impl Nest {
         let mut hdr = Header::new(payload_size);
         hdr.generation = gen;
         hdr.drop_fn = drop_fn;
-        // header 写在 obj+header_off，紧邻 payload（header_of(payload)=payload-32）
+        // header 写在 obj+header_off，紧邻 payload（header_of(payload)=payload-Header::SIZE=40）
         unsafe { std::ptr::write((obj + header_off) as *mut Header, hdr) };
     }
 
-    fn register<T>(&self, obj: usize, payload: usize, total: usize, gen: u64, ptr: *mut T) -> GC<'_, T> {
+    fn register<T>(
+        &self,
+        obj: usize,
+        payload: usize,
+        total: usize,
+        gen: u64,
+        ptr: *mut T,
+    ) -> GC<'_, T> {
         let mut inner = self.inner.borrow_mut();
         let id = inner.next_id;
         inner.next_id += 1;
@@ -280,7 +326,12 @@ impl Nest {
             "GOOSE: 对象数超过 u32::MAX（MD-4）"
         );
         let idx = inner.objects.len() as u32;
-        inner.objects.push(ObjectMeta { obj, addr: payload, size: total, id });
+        inner.objects.push(ObjectMeta {
+            obj,
+            addr: payload,
+            size: total,
+            id,
+        });
         inner.addr_index.insert(payload, idx);
         inner.id_index.insert(id, idx);
         inner.roots.insert(id);
@@ -385,7 +436,12 @@ impl Nest {
         let id = inner.next_id;
         inner.next_id += 1;
         let idx = inner.objects.len() as u32;
-        inner.objects.push(ObjectMeta { obj, addr: payload, size: _total, id });
+        inner.objects.push(ObjectMeta {
+            obj,
+            addr: payload,
+            size: _total,
+            id,
+        });
         inner.addr_index.insert(payload, idx);
         inner.id_index.insert(id, idx);
         inner.roots.insert(id);
@@ -478,7 +534,10 @@ pub struct Root {
 
 impl Root {
     pub(crate) fn new(nest: &Nest, id: u64) -> Self {
-        Root { nest: nest as *const Nest, id }
+        Root {
+            nest: nest as *const Nest,
+            id,
+        }
     }
 }
 

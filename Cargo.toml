@@ -1,11 +1,19 @@
 [package]
-name = "goose"
+name = "goose-gc"            # crates.io 名（"goose" 已被占用）；crate 名（use 路径）仍为 goose（见 [lib]）
 version = "0.1.0"
 edition = "2021"
-description = "GOOSE — Go-like Operation Over Scope Edges. Conservative, regional, zero-intrusion GC Island (PDR v0.3)."
+description = "GOOSE — Go-like Operation Over Scope Edges. Conservative, regional, zero-intrusion GC Island for Rust/C (PDR v0.3)."
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/Nuctori/goose-gc"
+homepage = "https://github.com/Nuctori/goose-gc"
+documentation = "https://docs.rs/goose-gc"
+keywords = ["gc", "garbage-collection", "conservative", "arena", "region"]
+categories = ["memory-management", "data-structures"]
+exclude = [".pi/**", ".pi-subagents/**", "docs/audit*/**", "ctest/**"]
 
 [lib]
+name = "goose"
 crate-type = ["lib", "cdylib"]
 
 [dependencies]
@@ -14,6 +22,3 @@ crate-type = ["lib", "cdylib"]
 [[bench]]
 name = "gc"
 harness = false
-
-[profile.release]
-debug = true

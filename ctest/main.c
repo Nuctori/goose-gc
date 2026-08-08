@@ -69,8 +69,12 @@ int main(void) {
     gn_root_register(nest, dt);
     gn_scope_exit(s3);
 
-    /* 7. 错误路径：超大 size → NULL；空 handle import → NULL */
-    assert(gn_alloc(s3 == NULL ? s3 : s1, (size_t)-1) == NULL); /* s1 已退出：null 防御 */
+    /* 7. 错误路径：超大 size → NULL（用存活 scope；不得用已 exit 的 scope） */
+    gn_scope_t *s_err = gn_scope_enter(nest);
+    assert(s_err != NULL);
+    assert(gn_alloc(s_err, (size_t)-1) == NULL);
+    assert(gn_alloc(s_err, 1u << 40) == NULL);
+    gn_scope_exit(s_err);
 
     /* 8. destroy：dtor 调用 + 堆释放（语义 = free，调用一次） */
     gn_nest_destroy(nest);

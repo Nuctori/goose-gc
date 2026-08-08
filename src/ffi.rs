@@ -66,7 +66,12 @@ pub unsafe fn alloc_pages(size: usize) -> *mut u8 {
         const MEM_RESERVE: u32 = 0x2000;
         const MEM_COMMIT: u32 = 0x1000;
         const PAGE_READWRITE: u32 = 0x04;
-        VirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) as *mut u8
+        VirtualAlloc(
+            std::ptr::null_mut(),
+            size,
+            MEM_RESERVE | MEM_COMMIT,
+            PAGE_READWRITE,
+        ) as *mut u8
     }
 }
 

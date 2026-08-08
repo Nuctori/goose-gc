@@ -34,7 +34,9 @@ fn mark(inner: &mut NestInner, stats: &mut MarkStats) {
     let mut stack: Vec<u64> = inner.roots.iter().copied().collect();
     stack.extend(inner.pins.keys().copied()); // 外部 pin（root/import/with，引用计数）
     while let Some(id) = stack.pop() {
-        let Some(&idx) = inner.id_index.get(&id) else { continue };
+        let Some(&idx) = inner.id_index.get(&id) else {
+            continue;
+        };
         let meta = inner.objects[idx as usize];
         let hdr = unsafe { &mut *header_of_mut(meta.addr as *mut u8) };
         if hdr.mark != 0 {
@@ -98,7 +100,11 @@ fn sweep(inner: &mut NestInner) {
             hdr.mark = 0;
         } else {
             let gen = hdr.generation.wrapping_add(1); // H-4：地址复用 → gen 递增
-            freed.push(FreeBlock { addr: meta.obj, size: meta.size, gen });
+            freed.push(FreeBlock {
+                addr: meta.obj,
+                size: meta.size,
+                gen,
+            });
         }
         keep
     });
@@ -131,8 +137,10 @@ pub fn destroy_all(inner: &mut NestInner) {
     inner.id_index.clear();
     inner.roots.clear();
     inner.pins.clear();
+    inner.borrows.clear();
     inner.free_list.clear();
     inner.bump = 0;
+    inner.last_stats = MarkStats::default(); // LW-7：destroy 后不返回陈旧统计
 }
 
 /// 相邻块合并（地址连续 → 合成大块；gen 取较高者，保守方向安全）。
@@ -194,9 +202,21 @@ mod tests {
     #[test]
     fn merge_adjacent_blocks() {
         let mut list = vec![
-            FreeBlock { addr: 0x1000, size: 32, gen: 1 },
-            FreeBlock { addr: 0x1020, size: 16, gen: 3 },
-            FreeBlock { addr: 0x2000, size: 8, gen: 2 },
+            FreeBlock {
+                addr: 0x1000,
+                size: 32,
+                gen: 1,
+            },
+            FreeBlock {
+                addr: 0x1020,
+                size: 16,
+                gen: 3,
+            },
+            FreeBlock {
+                addr: 0x2000,
+                size: 8,
+                gen: 2,
+            },
         ];
         merge_free_list(&mut list);
         assert_eq!(list.len(), 2);
