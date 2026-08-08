@@ -83,7 +83,7 @@ jobs:
       - name: C 集成测试（gcc 链接 goose.dll via dlltool）
         shell: msys2 {0}
         run: |
-          cd /d/goose
+          cd "$(cygpath "$GITHUB_WORKSPACE")"
           dlltool -d target/release/goose.def -l target/release/libgoose.a -D goose.dll
           gcc -std=c11 -Wall -Wextra -I include ctest/main.c \
               -L target/release -lgoose -o ctest/ctest.exe
