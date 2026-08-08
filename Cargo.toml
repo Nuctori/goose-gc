@@ -1,0 +1,19 @@
+[package]
+name = "goose"
+version = "0.1.0"
+edition = "2021"
+description = "GOOSE — Go-like Operation Over Scope Edges. Conservative, regional, zero-intrusion GC Island (PDR v0.3)."
+license = "MIT"
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[dependencies]
+# MVP: 零外部依赖。专用堆用平台 mmap（src/ffi.rs）。
+
+[[bench]]
+name = "gc"
+harness = false
+
+[profile.release]
+debug = true

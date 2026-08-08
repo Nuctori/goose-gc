@@ -1,0 +1,3 @@
+# GOOSE 项目构建配置（gnu target 用于 C 集成测试 / cdylib 供 gcc 链接）
+[target.x86_64-pc-windows-gnu]
+linker = "C:\\msys64\\ucrt64\\bin\\x86_64-w64-mingw32-gcc.exe"

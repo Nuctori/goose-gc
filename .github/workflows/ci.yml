@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test + clippy + Miri + C 集成
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable + nightly)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Install nightly + Miri
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+
+      - name: fmt
+        run: cargo fmt --check
+
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: test (release)
+        run: cargo test --release
+
+      - name: Miri (Tree Borrows)
+        run: |
+          MIRIFLAGS="-Zmiri-tree-borrows" cargo +nightly miri test --lib \
+            --test basic --test c_api --test p1 --test smoke --test steps
+
+      - name: Build cdylib
+        run: cargo build --release
+
+      - name: C 集成测试（gcc 链接 libgoose.so）
+        run: |
+          gcc -std=c11 -Wall -Wextra -I include ctest/main.c \
+              -L target/release -lgoose -o ctest/ctest
+          LD_LIBRARY_PATH=target/release ./ctest/ctest
+
+      - name: bench 冒烟
+        run: cargo bench --bench gc

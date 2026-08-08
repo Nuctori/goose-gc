@@ -1,0 +1,112 @@
+# GOOSE
+
+**G**o-like **O**peration **O**ver **S**cope **E**dges — 保守式、区域化、零侵入的 GC Island。
+
+> 在 Rust 的内存管理汪洋中，圈出一片语义真空层（Nest/巢）。
+> 巢内只谈概念（字面语义），巢外只谈资源（资源语义），`collect`/`destroy` 由外部驱动。
+
+## 核心概念
+
+| 原语 | 说明 |
+| --- | --- |
+| `Nest` | 独立 GC 堆 + 户籍表（分配即注册，扫描即正义） |
+| `nest_scope!` | 唯一边界宏；`GC<T>` 生命周期绑定 guard，逃逸被编译期拦截 |
+| `GC<'scope, T>` | 巢内引用，闭包访问（with/with_mut + 借用标志），绝不出现在 struct 字段 |
+| `Handle<T>` | 跨边界弱引用，`(nest_id, addr, generation)` 三重校验 |
+| `collect()` / `destroy()` | 外部驱动；destroy 幂等，`Drop` 兜底 |
+
+## 快速开始
+
+```rust
+use goose::{Nest, nest_scope};
+
+// 类型完全普通：零 derive、零 GC 标记、零宏负担
+struct Node {
+    val: i32,
+    next: Option<*mut Node>,   // 裸指针引用（字段零侵入）
+}
+
+let mut nest = Nest::new("list");
+
+// 巢内：只描述概念，不管内存
+let h = nest_scope!(nest, |scope| {
+    let a = scope.alloc(Node { val: 1, next: None });
+    let b = scope.alloc(Node { val: 2, next: None });
+    a.with_mut(|a| { a.next = Some(unsafe { b.as_ptr() }); });  // 循环引用 OK
+    b.with_mut(|b| { b.next = Some(unsafe { a.as_ptr() }); });
+    a.export()                 // 唯一出口：GC<T> → Handle<T>
+});
+
+// 巢外：只谈资源
+nest.with(&h, |gc| gc.with(|a| assert_eq!(a.val, 1)));  // Handle 弱引用，collect 后可能失效
+nest.collect();
+nest.destroy();                // 幂等；忘记调用由 Drop 兜底
+```
+
+## 设计文档
+
+- `docs/GOOSE-PDR.md` — Preliminary Design Review v0.3（含 §10 两轮审计记录）
+- `docs/audit/` — 3 独立 agent 交叉审计报告（Rust 内存安全 / GC 算法 / C FFI + 一致性）
+
+## 状态
+
+**P0 + P1 + 两轮审计修复完成**：32 测试 + 1 doc-test 全绿，clippy 全绿，**Miri（Tree Borrows）32/32 零 UB**。
+
+| P1 项 | 状态 |
+| --- | --- |
+| mmap 专用堆（Windows VirtualAlloc / Unix mmap） | ✅ `src/ffi.rs`，固定容量，超限返回 NULL（C） |
+| free-list 复用 + generation 递增（H-4/H-5） | ✅ 地址复用 → 旧 Handle 失效 |
+| `alloc_with` 逐字段初始化（CR-2） | ✅ 推荐路径 |
+| 高对齐类型（M-7） | ✅ 布局 [pad][Header][payload]，header 紧邻 payload |
+| 嵌套 scope（enter &self） | ✅ 共享借用；collect 仍被 &mut self 编译期拦截 |
+| C FFI `gn_` 全套 + `gn_import`（D3） | ✅ `src/c_api.rs` + `include/goose.h` + cdylib |
+| Miri 验证 | ✅ Tree Borrows 32/32（Stacked Borrows 对 raw 指针误报，见下） |
+| catch_unwind 硬化（HR-4/H-3） | ✅ drop_fn panic → abort；gn_ 入口 catch_unwind |
+| free-list 相邻块合并（ME-A） | ✅ `merge_free_list` + 单测；块 16 对齐 |
+| **C 端到端实测**（P0-1） | ✅ gcc 链接 goose.dll，全 API + 循环引用 + 保留语义实测（`ctest/`） |
+| **C 生命周期守卫**（P0-2/MD-2） | ✅ 全局注册表 + 句柄壳：destroy 后 scope 操作安全，无泄漏 |
+| **截断防护**（P0-3/MD-4） | ✅ size/对象数超 u32::MAX 拒绝 |
+| **文档一致性 + LICENSE**（P0-4） | ✅ PDR/头文件同步；MIT LICENSE；错误约定表 |
+| **CI 门禁**（P1-5） | ✅ `.github/workflows/ci.yml`（fmt/clippy/test/Miri/cdylib/C 集成/bench） |
+| **基准 + 压力测试**（P1-6） | ✅ `benches/gc.rs` + `tests/stress.rs` |
+| **leak_report()**（P1-7） | ✅ `Nest::leak_report()`：mark 统计（误标观测） |
+| **fuzz-lite** | ✅ `tests/fuzz_lite.rs`：随机 FFI 序列不崩 |
+| **P2 评估** | ✅ `docs/roadmap-p2.md` |
+
+## 代码审计修复（两轮交叉审计，3+3 agent）
+
+代码级审计报告：`docs/audit-code/`（audit-code-1/2/3）。已修复：
+
+| ID | 发现 | 修复 |
+| --- | --- | --- |
+| **CR-A** | Header 40B 后 header_off 公式破坏 payload 16 对齐 → 保守扫描失明 → UAF | header_off 按 `max(16, t_align)` 计算 + 回归测试 |
+| **CR-2** | `alloc(val)` 整值拷贝传播未初始化 padding；`Option<*mut T>` 1.9x 无 niche（16B）写 None 留空洞 | `alloc_with` 推荐 + **字节级初始化约束**（见下） |
+| **HR-1/H-2** | FFI size 算术溢出 → 越界写 | checked 运算 + size 预检返回 NULL |
+| **HR-2/HI-C** | pins 无引用计数 → with/import/root 互抹 | `HashMap<u64, usize>` 计数 |
+| **HI-A** | with() 持整表 borrow → 闭包内再入 panic | 三段式（校验/登记后释放 borrow）+ catch_unwind 保证 unpin |
+| **HI-B** | `Nest::alloc` 直调 → Root 永不注销 | `GC: Drop` 注销自身 root |
+| **H-3** | panic 跨 extern "C" unwind = UB | 全部 gn_ 入口 catch_unwind → abort |
+
+## 字节级初始化约束（保守扫描的诚实边界）
+
+保守扫描把对象内存当字节读。**Rust 1.9x 起 `Option<*mut T>` 的 null niche 优化已移除（16 字节）**——写 `None` 时 payload 字节在抽象机未定义 → Miri 严格模型报 UB（实机无害，写 None 时内存为确定内容）。**被扫描的 Rust 对象须字节级初始化**：
+
+- 引用字段用 `*mut T`（8 字节全定义，None = `null_mut()`）或 `Option<NonNull<T>>`（niche 保留）
+- 分配用 `alloc_with` 逐字段写全（或 POD 类型用 `alloc`）
+- Miri 验证用 **Tree Borrows**（`MIRIFLAGS=-Zmiri-tree-borrows`）：Stacked Borrows 对 raw 指针穿越 `&mut` 的实验规则过严（Root 句柄场景误报）
+
+## 基准（release，Windows 单线程）
+
+| 指标 | 数值 | 说明 |
+| --- | --- | --- |
+| alloc 吞吐 | 3.0M obj/s | 16B 对象，含 mmap 写入 + 户籍登记 |
+| collect STW | **17.5 ms / 50K 对象** | mark 逐字扫描 O(堆字节)；阶段性小堆可接受，帧循环需分代（P2） |
+| churn（alloc+collect 循环） | 3.7M obj/s | free-list 复用生效 |
+
+`cargo bench --bench gc` 复现。
+
+## MVP 已知限制
+
+- 同一 Nest 不支持 scope 内 collect（编译期拦截，HR-2 设计使然）
+- C 侧 `gn_nest_destroy` 语义 = free（幂等保证属 Rust 层）
+- 32 位目标、多线程、P2 混合精确路径未实现（见 PDR §8.3）

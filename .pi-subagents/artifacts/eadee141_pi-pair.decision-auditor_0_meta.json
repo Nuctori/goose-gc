@@ -1,0 +1,124 @@
+{
+  "runId": "eadee141",
+  "agent": "pi-pair.decision-auditor",
+  "task": "审计 D:/goose/docs/decisions/chain.md 中 D-001 到 D-008 的历史决策补录。重点：用只读工具（ctx_read/read/ctx_grep/ctx_find；ctx_shell 仅只读命令如 ls/git log）核实每条 Decision 的 Context 中的可验证事实是否与 D:/goose 目录下的真实代码一致。必须专项核验：D-004 Handle 弱引用（不保活底层资源）、D-006 header_off 取 max(16, t_align)、D-003 alloc 挂 scope guard（排他借用）、D-005 C 侧补 gn_import 符号、D-008 Miri 用 Tree Borrows、D-007 字节级初始化不依赖 niche、D-001 保守扫描不写屏障边表、D-002 Island→Nest 命名。对每条输出判定（一致 ✓ / 偏离 ✗ / 需裁决 ⚠）+ 证据（文件路径、行号、代码片段与 context 对照）。要求输出审计报告全文（不要只给摘要），含每条决策的推理有效性/链一致性/校准检查。禁止修改任何文件。",
+  "exitCode": 0,
+  "processSignal": "SIGTERM",
+  "usage": {
+    "input": 125494,
+    "output": 9670,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "cost": 0,
+    "turns": 10
+  },
+  "model": "opencode-cli/opencode/deepseek-v4-flash-free",
+  "attemptedModels": [
+    "opencode-cli/opencode/deepseek-v4-flash-free"
+  ],
+  "modelAttempts": [
+    {
+      "model": "opencode-cli/opencode/deepseek-v4-flash-free",
+      "success": true,
+      "exitCode": 0,
+      "usage": {
+        "input": 125494,
+        "output": 9670,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "cost": 0,
+        "turns": 10
+      }
+    }
+  ],
+  "durationMs": 163655,
+  "toolCount": 9,
+  "launchContractDigest": "35a8ada55afb0d20993c4a61d518d160f8465971fee1033fb5ce5678ea306432",
+  "launchResolvedExtensions": {
+    "version": 1,
+    "source": "launch-resolved",
+    "disableAmbientExtensions": false,
+    "runtime": [
+      "sha256:9f22e11107533a7d"
+    ],
+    "configured": [],
+    "effective": [
+      "sha256:9f22e11107533a7d"
+    ],
+    "omitted": {
+      "runtime": 0,
+      "configured": 0,
+      "effective": 0
+    }
+  },
+  "acceptance": {
+    "status": "rejected",
+    "evidenceStatus": "rejected",
+    "explicit": false,
+    "effectiveAcceptance": {
+      "level": "checked",
+      "explicit": false,
+      "inferredReason": [
+        "declared writer acceptance role"
+      ],
+      "criteria": [
+        {
+          "id": "criterion-1",
+          "must": "Implement the requested change without widening scope",
+          "evidence": [
+            "changed-files",
+            "tests-added",
+            "commands-run",
+            "residual-risks",
+            "no-staged-files"
+          ],
+          "severity": "required"
+        }
+      ],
+      "evidence": [
+        "changed-files",
+        "tests-added",
+        "commands-run",
+        "residual-risks",
+        "no-staged-files"
+      ],
+      "verify": [],
+      "stopRules": []
+    },
+    "inferredReason": [
+      "declared writer acceptance role"
+    ],
+    "criteria": [
+      {
+        "id": "criterion-1",
+        "must": "Implement the requested change without widening scope",
+        "evidence": [
+          "changed-files",
+          "tests-added",
+          "commands-run",
+          "residual-risks",
+          "no-staged-files"
+        ],
+        "severity": "required"
+      }
+    ],
+    "runtimeChecks": [
+      {
+        "id": "attestation",
+        "status": "failed",
+        "message": "Structured acceptance report not found."
+      }
+    ],
+    "verifyRuns": [],
+    "childReportParseError": "Structured acceptance report not found."
+  },
+  "effects": {
+    "fileMutation": {
+      "status": "not-applicable",
+      "expected": false,
+      "attempted": false
+    }
+  },
+  "transcriptPath": "D:\\goose\\.pi-subagents\\artifacts\\eadee141_pi-pair.decision-auditor_0_transcript.jsonl",
+  "timestamp": 1786210180536
+}
