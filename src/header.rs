@@ -13,9 +13,12 @@ pub enum DropKind {
     C(unsafe extern "C" fn(*mut u8)),
 }
 
+/// 对象 trace 函数（混合精确路径：存在则精确遍历字段，否则保守扫描）。
+pub type TraceFn = unsafe fn(*mut u8, &mut crate::trace::GcVisitor<'_>);
+
 /// 对象头（`#[repr(C)]`，64 位目标；32 位目标由常量偏移处理，P1）。
 ///
-/// 布局：magic(8) | drop_fn Option<DropKind>(16，无 niche) | size(4) | mark(1) | pad(3) | generation(8) = 40B
+/// 布局：magic(8) | drop_fn Option<DropKind>(16，无 niche) | size(4) | mark(1) | type_tag(4) | generation(8) | trace_fn(8) = 56B
 /// 所有代码经 `Header::SIZE` 常量访问，不硬编码字节数。
 #[repr(C)]
 pub struct Header {
@@ -23,8 +26,9 @@ pub struct Header {
     pub drop_fn: Option<DropKind>,
     pub size: u32,
     pub mark: u8,
-    _pad: [u8; 3],
+    pub type_tag: u32,
     pub generation: u64,
+    pub trace_fn: Option<TraceFn>,
 }
 
 impl Header {
@@ -36,8 +40,9 @@ impl Header {
             drop_fn: None,
             size: size as u32,
             mark: 0,
-            _pad: [0u8; 3],
+            type_tag: 0,
             generation: 0,
+            trace_fn: None,
         }
     }
 

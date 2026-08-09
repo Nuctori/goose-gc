@@ -1,0 +1,103 @@
+//! P2 混合精确路径测试：#[derive(Trace)] + alloc_traced + 与保守路径共存。
+
+use goose::{nest_scope, GcVisitor, Nest, Trace};
+
+/// derive(Trace)：`next` 字段（Option<GC<...>>）经精确 trace 报告。
+/// GC 生命周期参数随类型携带（GC<'a, Node<'a>>）。
+#[derive(Trace)]
+#[allow(dead_code)]
+struct Node<'a> {
+    val: i32,
+    next: Option<goose::GC<'a, Node<'a>>>,
+}
+
+/// 精确路径保留：traced 对象经 trace_fn 保活字段边（Option<GC> 的 niche 空洞
+/// 不参与——精确 trace 只读 GC addr，不逐字扫描）。
+#[test]
+fn traced_field_ref_survives_collect() {
+    let mut nest = Nest::new("traced");
+    let _root = nest_scope!(nest, |s| {
+        let a = s.alloc_traced(Node { val: 1, next: None });
+        let b = s.alloc_traced(Node { val: 2, next: None });
+        a.with_mut(|a| a.next = Some(b)); // GC move 进字段
+        nest.root(&a)
+    });
+    nest.collect();
+    assert_eq!(nest.live_count(), 2, "traced 字段边经精确 trace 保留");
+    nest.destroy();
+}
+
+/// 混合：traced 与保守对象共存，同一 collect 内各自路径生效。
+#[test]
+fn traced_and_conservative_coexist() {
+    #[allow(dead_code)]
+    struct Plain {
+        next: *mut Plain,
+    }
+    let mut nest = Nest::new("mixed");
+    let _root = nest_scope!(nest, |s| {
+        let traced = s.alloc_traced(Node { val: 1, next: None });
+        let plain = s.alloc(Plain {
+            next: std::ptr::null_mut(),
+        });
+        // plain 引用 traced：保守扫描 plain 的裸指针字段 → 报 traced 地址
+        plain.with_mut(|p| p.next = unsafe { traced.as_ptr() } as *mut Plain);
+        nest.root(&plain) // pin plain（保守路径），traced 经其字段边存活
+    });
+    nest.collect();
+    assert_eq!(nest.live_count(), 2, "traced + 保守对象共存保留");
+    nest.destroy();
+}
+
+/// Vec<Gc<T>> 支持（derive 遍历 Vec 元素）；String 字段跳过。
+#[derive(Trace)]
+#[allow(dead_code)]
+struct Bag<'a> {
+    items: Vec<goose::GC<'a, Node<'a>>>,
+    label: String, // 非引用字段跳过
+}
+
+#[test]
+fn traced_vec_of_gc() {
+    let mut nest = Nest::new("bag");
+    let _root = nest_scope!(nest, |s| {
+        let item1 = s.alloc_traced(Node { val: 1, next: None });
+        let item2 = s.alloc_traced(Node { val: 2, next: None });
+        let bag = s.alloc_traced(Bag {
+            items: vec![item1, item2],
+            label: "pack".to_string(),
+        });
+        nest.root(&bag)
+    });
+    nest.collect();
+    assert_eq!(nest.live_count(), 3, "Vec<Gc> 内元素经 trace 保留");
+    nest.destroy();
+}
+
+/// 手写 Trace（非 derive）同样可用。
+struct Manual {
+    next: *mut Manual,
+}
+unsafe impl Trace for Manual {
+    fn trace(&self, v: &mut GcVisitor<'_>) {
+        v.visit_raw(self.next as *mut u8);
+    }
+}
+
+#[test]
+fn manual_trace_impl() {
+    let mut nest = Nest::new("manual");
+    let _root = nest_scope!(nest, |s| {
+        let a = s.alloc_traced(Manual {
+            next: std::ptr::null_mut(),
+        });
+        let b = s.alloc_traced(Manual {
+            next: std::ptr::null_mut(),
+        });
+        a.with_mut(|a| a.next = unsafe { b.as_ptr() });
+        nest.root(&a)
+    });
+    nest.collect();
+    assert_eq!(nest.live_count(), 2, "手写 Trace 精确路径保留");
+    nest.destroy();
+}

@@ -37,6 +37,13 @@ impl<'a> ScopeGuard<'a> {
         self.roots.borrow_mut().push(gc.id);
         gc
     }
+
+    /// 混合精确路径（P2）：`T: Trace` 走精确字段遍历。
+    pub fn alloc_traced<T: crate::trace::Trace>(&self, val: T) -> GC<'a, T> {
+        let gc = self.nest.alloc_traced(val);
+        self.roots.borrow_mut().push(gc.id);
+        gc
+    }
 }
 
 impl Drop for ScopeGuard<'_> {

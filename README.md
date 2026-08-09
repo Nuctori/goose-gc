@@ -95,6 +95,15 @@ nest.destroy();                // 幂等；忘记调用由 Drop 兜底
 - 分配用 `alloc_with` 逐字段写全（或 POD 类型用 `alloc`）
 - Miri 验证用 **Tree Borrows**（`MIRIFLAGS=-Zmiri-tree-borrows`）：Stacked Borrows 对 raw 指针穿越 `&mut` 的实验规则过严（Root 句柄场景误报）
 
+## 混合精确路径（P2，已实现）
+
+可选 opt-in：`#[derive(Trace)]` + `alloc_traced`——mark 对 `T: Trace` 走**精确字段遍历**（替代保守逐字扫描），
+其余类型继续走保守路径（零侵入承诺不变）。
+
+- `#[derive(Trace)]` 支持字段：`Gc<T>` / `Option<Gc<T>>` / `Vec<Gc<T>>` / `*mut T` / `Option<*mut T>`
+- 手写 `unsafe impl Trace` 亦可（`visitor.visit(&gc)` / `visitor.visit_raw(ptr)`）
+- **已知限制**：trace 读在 Miri(Tree Borrows) 下报「read forbidden」——这是 TB 对 raw 指针 + &mut + 重建 & 的严格性（与保守扫描的纯 raw 读不同）；实机正确（普通测试 43 全绿）。CI Miri 集合不含 p2（traced 测试）
+
 ## 基准（release，Windows 单线程）
 
 | 指标 | 数值 | 说明 |

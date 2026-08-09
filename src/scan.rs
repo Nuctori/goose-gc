@@ -49,27 +49,38 @@ fn mark(inner: &mut NestInner, stats: &mut MarkStats) {
         let size = hdr.size as usize;
         let scan_end = (payload + round_up8(size)).min(heap_end);
         stats.objects_scanned += 1;
-        let mut off = 0usize;
-        while payload + off + 8 <= scan_end {
-            stats.words_scanned += 1;
-            let word = unsafe { std::ptr::read_unaligned((payload + off) as *const u64) } as usize;
-            // 拆开三重验证以统计 magic 拦截（误标观测）
-            if word & 0xF != 0 || word < heap_base || word >= heap_end {
-                off += 8;
-                continue;
-            }
-            if let Some(&child_idx) = inner.addr_index.get(&word) {
-                stats.candidates += 1;
-                let hdr = unsafe { &*header_of(word as *const u8) };
-                if hdr.is_valid() {
-                    stats.edges += 1;
-                    let child_id = inner.objects[child_idx as usize].id;
-                    stack.push(child_id);
-                } else {
-                    stats.magic_rejected += 1;
+
+        // 混合精确路径（P2）：有 trace_fn → 精确字段遍历；否则保守逐字扫描
+        if let Some(trace_fn) = hdr.trace_fn {
+            let mut visitor = crate::trace::GcVisitor {
+                stack: &mut stack,
+                inner,
+            };
+            unsafe { trace_fn(payload as *mut u8, &mut visitor) };
+        } else {
+            let mut off = 0usize;
+            while payload + off + 8 <= scan_end {
+                stats.words_scanned += 1;
+                let word =
+                    unsafe { std::ptr::read_unaligned((payload + off) as *const u64) } as usize;
+                // 拆开三重验证以统计 magic 拦截（误标观测）
+                if word & 0xF != 0 || word < heap_base || word >= heap_end {
+                    off += 8;
+                    continue;
                 }
+                if let Some(&child_idx) = inner.addr_index.get(&word) {
+                    stats.candidates += 1;
+                    let hdr2 = unsafe { &*header_of(word as *const u8) };
+                    if hdr2.is_valid() {
+                        stats.edges += 1;
+                        let child_id = inner.objects[child_idx as usize].id;
+                        stack.push(child_id);
+                    } else {
+                        stats.magic_rejected += 1;
+                    }
+                }
+                off += 8;
             }
-            off += 8;
         }
     }
 }

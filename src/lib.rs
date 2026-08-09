@@ -17,6 +17,7 @@ mod header;
 mod nest;
 mod scan;
 mod scope;
+pub mod trace;
 
 pub use crate::c_api::{
     gn_alloc, gn_alloc_dtor, gn_export, gn_handle_t, gn_import, gn_nest_collect, gn_nest_destroy,
@@ -28,3 +29,5 @@ pub use crate::handle::Handle;
 pub use crate::nest::{Nest, Root};
 pub use crate::scan::MarkStats;
 pub use crate::scope::ScopeGuard;
+pub use crate::trace::{GcVisitor, Trace};
+pub use goose_derive::Trace; // derive 宏（macro namespace，与 trait 同名共存）

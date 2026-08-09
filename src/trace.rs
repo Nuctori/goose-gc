@@ -1,0 +1,60 @@
+//! 混合精确路径（P2）：`Trace` trait + `GcVisitor`。
+//!
+//! 可选 opt-in：类型实现 `Trace`（用 `#[derive(Trace)]` 或手写）后，
+//! 经 `alloc_traced` 分配，mark 走**精确字段遍历**（替代保守逐字扫描）。
+//! 未实现 `Trace` 的类型继续走保守路径——零侵入承诺不变。
+
+use crate::header::header_of;
+use crate::nest::NestInner;
+use crate::GC;
+
+/// 精确 trace 契约：把本对象的所有 GC 引用字段报告给 visitor。
+///
+/// # Safety
+/// 实现必须：只访问 `&self`（不可变），仅通过 `visitor` 报告引用，
+/// 不搬走/修改巢内对象。derive 宏生成的实现满足这些约束。
+pub unsafe trait Trace {
+    fn trace(&self, visitor: &mut GcVisitor<'_>);
+}
+
+/// mark 期间的引用报告器：`visit`/`visit_raw` 把候选地址压入 mark 工作栈
+/// （含 16 对齐 / 堆区间 / 存活表 / magic 四重验证，与保守扫描一致）。
+pub struct GcVisitor<'a> {
+    pub(crate) stack: &'a mut Vec<u64>,
+    pub(crate) inner: &'a NestInner,
+}
+
+impl GcVisitor<'_> {
+    /// 报告一个 GC 引用（精确路径的推荐方式）。
+    pub fn visit<T>(&mut self, gc: &GC<'_, T>) {
+        self.push_addr(gc.addr);
+    }
+
+    /// 报告一个裸指针（保守方式：把值当潜在地址）。
+    pub fn visit_raw(&mut self, ptr: *mut u8) {
+        self.push_addr(ptr as usize);
+    }
+
+    fn push_addr(&mut self, addr: usize) {
+        let heap_base = self.inner.base as usize;
+        let heap_end = heap_base + self.inner.cap;
+        if addr & 0xF != 0 || addr < heap_base || addr >= heap_end {
+            return;
+        }
+        let Some(&idx) = self.inner.addr_index.get(&addr) else {
+            return;
+        };
+        let hdr = unsafe { &*header_of(addr as *const u8) };
+        if !hdr.is_valid() {
+            return;
+        }
+        let child_id = self.inner.objects[idx as usize].id;
+        self.stack.push(child_id);
+    }
+}
+
+unsafe impl<T> Trace for GC<'_, T> {
+    fn trace(&self, visitor: &mut GcVisitor<'_>) {
+        visitor.visit(self);
+    }
+}

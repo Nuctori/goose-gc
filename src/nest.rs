@@ -14,8 +14,9 @@ use std::mem::MaybeUninit;
 use crate::ffi;
 use crate::gc::GC;
 use crate::handle::Handle;
-use crate::header::{header_of, DropKind, Header};
+use crate::header::{header_of, DropKind, Header, TraceFn};
 use crate::scan;
+use crate::trace::{GcVisitor, Trace};
 
 /// 默认堆容量（字节）。
 pub const DEFAULT_CAP: usize = 8 * 1024 * 1024;
@@ -168,8 +169,12 @@ impl Nest {
     /// 推荐用 [`Self::alloc_with`] 逐字段初始化）。
     pub fn alloc<T>(&self, val: T) -> GC<'_, T> {
         let drop_fn = Self::drop_fn_of::<T>();
-        let (obj, payload, total, gen) =
-            self.alloc_block(std::mem::align_of::<T>(), std::mem::size_of::<T>(), drop_fn);
+        let (obj, payload, total, gen) = self.alloc_block(
+            std::mem::align_of::<T>(),
+            std::mem::size_of::<T>(),
+            drop_fn,
+            None,
+        );
         unsafe { std::ptr::write(payload as *mut T, val) };
         self.register(obj, payload, total, gen, payload as *mut T)
     }
@@ -181,10 +186,30 @@ impl Nest {
         F: FnOnce(&mut MaybeUninit<T>),
     {
         let drop_fn = Self::drop_fn_of::<T>();
-        let (obj, payload, total, gen) =
-            self.alloc_block(std::mem::align_of::<T>(), std::mem::size_of::<T>(), drop_fn);
+        let (obj, payload, total, gen) = self.alloc_block(
+            std::mem::align_of::<T>(),
+            std::mem::size_of::<T>(),
+            drop_fn,
+            None,
+        );
         let slot = unsafe { &mut *(payload as *mut MaybeUninit<T>) };
         f(slot);
+        self.register(obj, payload, total, gen, payload as *mut T)
+    }
+
+    /// 混合精确路径（P2）：分配并注册 trace_fn——mark 对 `T: Trace` 走精确字段遍历。
+    /// 整值路径（CR-2：仅适用 POD/全字段初始化类型）。
+    pub fn alloc_traced<T: Trace>(&self, val: T) -> GC<'_, T> {
+        let drop_fn = Self::drop_fn_of::<T>();
+        let trace_fn: Option<TraceFn> =
+            Some(|p: *mut u8, v: &mut GcVisitor<'_>| unsafe { (&*(p as *const T)).trace(v) });
+        let (obj, payload, total, gen) = self.alloc_block(
+            std::mem::align_of::<T>(),
+            std::mem::size_of::<T>(),
+            drop_fn,
+            trace_fn,
+        );
+        unsafe { std::ptr::write(payload as *mut T, val) };
         self.register(obj, payload, total, gen, payload as *mut T)
     }
 
@@ -206,11 +231,10 @@ impl Nest {
         t_align: usize,
         payload_size: usize,
         drop_fn: Option<DropKind>,
+        trace_fn: Option<TraceFn>,
     ) -> (usize, usize, usize, u64) {
         let align = t_align.max(16);
         // CR-A 修复：pad 必须使 payload ≡ 0 (mod 16)——扫描器 16 对齐过滤是硬前提。
-        // align=16（t_align≤16）：40%16=8 → header_off=8 → payload=obj+48≡0 mod16 ✓
-        // t_align≥32：align=t_align → payload≡0 mod t_align 且 mod16 ✓
         let header_off = (align - (Header::SIZE % align)) % align;
         let total = header_off
             .checked_add(Header::SIZE)
@@ -219,10 +243,7 @@ impl Nest {
         // 块大小上取整 16 对齐（ME-A：相邻 freed 块无缝合并）
         let total = (total + 15) & !15;
         let base = {
-            let r = self
-                .inner
-                .try_borrow()
-                .expect("[GOOSE-DBG] alloc_block 入口 inner 已被借用");
+            let r = self.inner.borrow();
             r.base as usize
         };
 
@@ -271,6 +292,7 @@ impl Nest {
                 payload_size,
                 gen,
                 drop_fn,
+                trace_fn,
             );
             return (obj, payload, total, gen);
         }
@@ -287,10 +309,20 @@ impl Nest {
         inner.bump = obj_off + total;
         let obj = base + obj_off;
         let payload = obj + header_off + Header::SIZE;
-        Self::init_block(&mut inner, obj, header_off, total, payload_size, 0, drop_fn);
+        Self::init_block(
+            &mut inner,
+            obj,
+            header_off,
+            total,
+            payload_size,
+            0,
+            drop_fn,
+            trace_fn,
+        );
         (obj, payload, total, 0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn init_block(
         _inner: &mut NestInner,
         obj: usize,        // 块起始（绝对地址）
@@ -299,13 +331,15 @@ impl Nest {
         payload_size: usize,
         gen: u64,
         drop_fn: Option<DropKind>,
+        trace_fn: Option<TraceFn>,
     ) {
         // C1：整块零填充（obj..obj+total，含 pad；free-list 复用块同样先清）
         unsafe { std::ptr::write_bytes(obj as *mut u8, 0, total) };
         let mut hdr = Header::new(payload_size);
         hdr.generation = gen;
         hdr.drop_fn = drop_fn;
-        // header 写在 obj+header_off，紧邻 payload（header_of(payload)=payload-Header::SIZE=40）
+        hdr.trace_fn = trace_fn;
+        // header 写在 obj+header_off，紧邻 payload（header_of(payload)=payload-Header::SIZE 恒成立）
         unsafe { std::ptr::write((obj + header_off) as *mut Header, hdr) };
     }
 
@@ -431,7 +465,7 @@ impl Nest {
         t_align: usize,
         drop_fn: Option<DropKind>,
     ) -> (usize, u64, u64) {
-        let (obj, payload, _total, gen) = self.alloc_block(t_align, payload_size, drop_fn);
+        let (obj, payload, _total, gen) = self.alloc_block(t_align, payload_size, drop_fn, None);
         let mut inner = self.inner.borrow_mut();
         let id = inner.next_id;
         inner.next_id += 1;
@@ -489,7 +523,11 @@ impl Nest {
 
     /// 从 GC 移除其 root（`GC::drop` 调用；scope 内直接 alloc 后 drop 的场景，HI-B）。
     pub(crate) fn drop_root_id(&self, id: u64) {
-        self.inner.borrow_mut().roots.remove(&id);
+        // try_borrow_mut：对象在 sweep/destroy 期间被 drop_in_place 时（内嵌 GC 字段），
+        // collect/destroy 正持有 RefMut——对象已不可达，root 移除无意义，安全跳过（HI-B）。
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.roots.remove(&id);
+        }
     }
 
     /// Rust 侧外部 Root（H2）：`let r = nest.root(&gc);` —— guard drop 时自动 unpin。
