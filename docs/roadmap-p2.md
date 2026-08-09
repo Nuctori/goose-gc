@@ -1,9 +1,17 @@
 # GOOSE P2 增强项评估（roadmap）
 
-> 状态：设计评估，未实现。基准数据支撑：collect STW 17.5ms/50K 对象（mark 逐字扫描 O(堆字节)）。
+> 状态：**混合精确路径已完成（2026-08-09，PR 39a31f1）**；其余设计评估，未实现。
+> 基准数据支撑：collect STW 17.5ms/50K 对象（mark 逐字扫描 O(堆字节)）。
 > 按价值/成本排序。
 
-## 1. 混合精确路径（最高价值）—— Lua `tt` + trace 模板
+## 0. ✅ 混合精确路径（已完成）
+
+- `goose-derive` crate：`#[derive(Trace)]`（Gc/Option<Gc>/Vec<Gc>/*mut 字段）
+- `alloc_traced` opt-in；Header 加 type_tag + trace_fn（56B）
+- mark 分派：trace_fn → 精确字段遍历；否则保守扫描（零侵入共存）
+- 已知限制：Miri(Tree Borrows) 对 trace 的 `&` 重建报 read forbidden（raw 指针 + &mut 混用的 TB 严格性）；实机正确（43 测试全绿）
+
+## 1. 分代 / 半空间（高价值）
 
 **动机**：保守扫描 STW 与堆字节数线性（实测 17.5ms/50K 对象），且误标面存在。对热点类型走精确 trace 可显著降 STW。
 
