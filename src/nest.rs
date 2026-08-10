@@ -188,15 +188,24 @@ impl Nest {
     ///
     /// 用途：Rust 侧长生命周期引用（old 骨架、跨请求缓存）。
     pub fn pin<T>(&self, h: &Handle<T>) -> PinGuard<T> {
-        let (id, _gen) = self
-            .resolve_addr(h.addr)
-            .expect("GOOSE: pin 目标必须是存活对象");
-        *self.inner.borrow_mut().pins.entry(id).or_insert(0) += 1; // 引用计数 +1（HR-2）
-        PinGuard {
-            nest: self as *const Nest,
-            id,
-            addr: h.addr,
-            _marker: std::marker::PhantomData,
+        match self.resolve_addr(h.addr) {
+            Some((id, _gen)) => {
+                *self.inner.borrow_mut().pins.entry(id).or_insert(0) += 1; // 引用计数 +1（HR-2）
+                PinGuard {
+                    nest: self as *const Nest,
+                    id,
+                    addr: h.addr,
+                    _marker: std::marker::PhantomData,
+                }
+            }
+            // 失效 Handle（已回收/地址复用）：no-op 守卫（与 Handle 弱引用语义一致，
+            // 生产请求循环中 pin 可能遇到已回收目标——不应 panic）。
+            None => PinGuard {
+                nest: std::ptr::null(),
+                id: 0,
+                addr: h.addr,
+                _marker: std::marker::PhantomData,
+            },
         }
     }
 
