@@ -446,3 +446,76 @@
 - Alternatives: 先做 allow_paths（否决：摩擦修复 vs 智能增益，ctx_knowledge 杠杆更大）；先做工具清理（否决：先填记忆再减面，顺序依赖）
 - Confidence: medium（实测状态部分为自报；排序为工作推荐、用户未明确拍板「去做」——D-047/D-052 先例：推荐即入链，落地待下轮）
 - Date: 2026-08-10T14:22:50.000Z
+
+## D-057: TDD 修复批次——L-2 边计数 + rebuild 索引优化（GOOSE v0.1.1） [Accepted]
+- Context: 用户「好，全部测试驱动的修复，验证发布」（convlog 2634 行，已核实）；跨领域审计遗留 4 项待修复（F-H 闭包 panic 后 pin/borrow 恢复、L-2 traced 边未计入 leak_report、F-E destroy 后 Root drop 安全、rebuild 索引无回收也重建）；bench 发现双重 ×1e3 换算 bug（collect 实测 2.8ms 非 5123ms）；已核实代码：`src/trace.rs:26,61` GcVisitor 加 `edges` 计数（注释标 L-2）、`src/scan.rs:67` `stats.edges += visitor.edges`、`src/scan.rs:144,195` rebuild_index 仅 sweep 时调用、`benches/gc.rs:7-8` 5 采样取中位数（median_of）、tests/p3.rs 含 `leak_report_counts_traced_edges`；GitHub Release v0.1.1 已创建（2026-08-10，Latest）
+- Decision: 全部测试驱动（先写失败测试再修复）：L-2 在 GcVisitor 加 edges 计数使 traced 对象边计入 leak_report；rebuild_index 改为仅回收时重建（无回收 collect 不重建）；bench 修复双重 ×1e3 bug 并改 5 采样取中位；collect STW 从 17.5ms 降至 2.8ms（中位数）；发布 GOOSE v0.1.1（含 Release）
+- Rationale: TDD 保证每个修复有回归护栏；edges 计数补齐 leak_report 对精确路径的统计盲区（与保守路径统计口径一致）；rebuild 只在需要时做避免无谓 O(n) 重建；bench bug 不修则性能数字失真（5123ms 是 ×1e3 假象）；用户明确要求验证后发布
+- Alternatives: 直接修不写测试（否决：无回归护栏，正是审计方法论要求的反面）；bench 保留单样本（否决：单样本统计弱，审计已建议多采样）
+- Confidence: high（trace.rs/scan.rs/benches/gc.rs/p3.rs 四处代码级核实 + gh release list 确认 v0.1.1 存在）
+- Date: 2026-08-10T14:51:00.000Z
+
+## D-058: pi-pair 超时协商扩展——阻塞 180s + 协商窗口 720s（v1.0.12） [Accepted]
+- Context: 用户「调高超时，但180s的阻塞等待时间是宽容的，调高的是协商关闭的时间，就是180秒开始协商关闭，协商关闭可以到720秒，尽可能都走协商关闭（确保审计真能审出点东西）」（convlog 2686 行，已核实）；用户同时追问「现在是不是还是出现（end后依旧审计）的问题」；已核实代码：`extensions/decision-chain.ts:242` `timeoutMs = 180_000`、`:294` `NEGOTIATE_WINDOW_MS = 720_000`、`:292` 注释「总阻塞预算 180+720=900s < IN_FLIGHT_TTL(960s)」、`:164` IN_FLIGHT_TTL_MS 16min；pi-pair package.json version=1.0.12 已核实
+- Decision: 阻塞等待上限 120s→180s（到点开始协商），协商关闭窗口 30s→720s（尽可能走协商关闭不轻易 kill，给审计者充分时间收尾签名出结论）；总阻塞预算 900s < IN_FLIGHT_TTL 960s；发布 pi-pair@1.0.12；print 模式「end 后依旧审计」为 pi 机制限制（spawn await 处丢弃扩展 handler），插件不改、仅文档化接受
+- Rationale: 精度优先于等待时间——用户明确取舍：宁可等也要让审计真正审出东西；协商窗口防「审计者超时被快速 kill 丢工作」；预算不冲突保证 inFlight 锁语义不被破坏；print 模式限制是 pi 行为（D-044 已记录），插件无法修，交互模式有协商+stop 双兜底
+- Alternatives: 维持 120s/30s（否决：慢模型下七维度重审计不够用）；协商直接 kill（否决：丢审计成果）；总预算超 TTL（否决：破坏 inFlight 防重入）
+- Confidence: high（decision-chain.ts 三处常量 + package.json 版本代码级核实）
+- Date: 2026-08-10T14:51:00.000Z
+
+## D-059: 结对语义归并——双 state 单树 + L0/L1 合一（回"一个结对审计者"） [Accepted]
+- Context: 用户「这很奇怪，不应该分两个吧，这不就不是结对了吗？而且成本成了两个agent, 有类似完全违背语义的设计吗」（convlog 2752 行，已核实）；已核实双 state 树分裂：C:\Users\Nuctori/.pi/decision-auditor/state.json（lastAuditedId=D-058）与 D:\goose/.pi/decision-auditor/state.json（lastAuditedId=D-052）各自记账；已核实代码（pi-pair extensions/decision-chain.ts）：L0 链维护 = agent_settled 触发 spawnL0Audit（line 434/935，独立锁 l0AuditsInFlight line 389，任务文本 line 398 明确"禁止签名、签名是 L1 职责"），L1 产物门禁 = agent_end 阻塞等签名（line 816，独立锁 inFlightAudits line 831）；两路径均每事件 resolveProjectRoot(ctx.cwd)（line 594/639/649/650）——D-028 只修"向上找仓库根"（Cargo.toml/package.json/go.mod/.git 探测），C:\Users\Nuctori 无仓库标记 → 退化 cwd → 单树归属未根治（D-028 Context 已记录同源问题）；主 agent 承认（convlog 2762）：L0/L1 两次独立 spawn 互不相通 = 语义上两个 agent，违背用户"一个持灯人连续在场"愿景；根因 = 1.1 L0 → 1.4 L1 → 1.6 分层时把"一个审计者"拆成"两个任务"
+- Decision: 落地收敛方案回"一个结对审计者"（用户「好，落地并且测试覆盖」convlog 2772 行拍板）：① state 单树归属——修 resolveProjectRoot/cwd 解析使一个结对关系只有单一权威 state 树；② L0/L1 合一——审计者角色连续在场（复用常驻 run 带 L1 过程上下文），不再两个互不相通的独立 spawn；③ 落地必须测试覆盖
+- Rationale: 结对语义 = 单一权威状态 + 一个持灯人连续在场（用户原始愿景）；双 state 让审计者每次判断"哪个是权威"（浪费路径排查）；L0/L1 分离丢失 L1 过程上下文、语义上成本成双 agent；用户明确批评（2752）并批准落地（2772）
+- Alternatives: 保持双 state 现状（上一轮 L0 审计者 finding 2 建议"统一归属或显式标注"、主 agent 初始建议"不动"——convlog 2748，被用户质疑否决）；仅修 state 不合并 L0/L1（否决：语义分裂依旧）
+- Supersedes: 修正 convlog 2748 主 agent"双 state 不动"收尾建议（finding 2 改为落地归并）
+- Confidence: medium（用户批评/批准 + 双 state 文件 + 代码双 spawn 均已独立核实；收敛方案实现细节在 convlog 2762 行表格截断、未实现未验证——落地待下轮，落地后需按机制完整性维度复审实现与声明一致）
+- Date: 2026-08-10T15:18:44.000Z
+
+## D-060: ctx_knowledge 定位纠正——真相在文件、ctx_knowledge 只是投影（不形成工具依赖） [Accepted]
+- Context: 用户「我觉得不应该"形成对其他工具依赖"」（convlog 2888 行，已核实）；主 agent 上一版设计（convlog 2866 行）把存储耦合到 ctx_knowledge（decision_add 钩子同时写 ctx_knowledge remember、session_start 自动 wakeup 注入），违背 D-051 通解原则（工具是真相的视图，不是真相的容器）；lean-ctx 自带 `knowledge import <path> --merge` 可从文件重建；chain.md / convlog / 审计报告均为 git 版本化纯文件、已存在
+- Decision: 依赖方向反转：真相源 = 文件（chain.md / convlog / 审计报告），写入路径**不新增任何对 ctx_knowledge 的写入依赖**；ctx_knowledge 仅作派生投影（一条 import 命令从文件重建，幂等、可随时重跑，坏了/被换/被删零丢失）；模型直接读文件也可，ctx_knowledge 只是让召回更便宜的加速器（wakeup 注入），不是必需
+- Rationale: 通解又一次应用（工具是真相的视图）；避免单点依赖——ctx_knowledge 消失唯一损失是跨会话召回变慢，数据零丢失；同源原则也覆盖"双 state 分裂"finding：真相只有一处（D:\goose\docs\decisions\chain.md）
+- Alternatives: 焊钩子自动写 ctx_knowledge（convlog 2866 行原设计，被用户 2888 质疑后否决：形成对其他工具依赖，违背自定原则）
+- Confidence: high（用户明确反对 + 主 agent 明确纠正 + 文件真相源已存在可核实；lean-ctx import 能力为自报未实测）
+- Date: 2026-08-10T15:31:00.000Z
+
+## D-061: 交叉审计独立性来源——机械地面真相优先于异模型（审计报告=可机械验证的声明列表） [Accepted]
+- Context: 用户「交叉审计，最小最收敛的引入做法是什么」（convlog 2898 行，已核实）；审计翻车两次实证（L0 断线、print handler 丢弃，同模型审计者全部 passed）的共同点 = 都是**可机械验证**的（查 wiring 调用点、跑 print 模式看输出）却因审计者把"自己相信"当"验证过"而放过；D-036 已否决异模型全量成本（共享大部分先验）；本次 L0 任务注入的审计协议已含独立核实（0.7 步）+ 实证盲区维度（机制完整性/运行时行为）——原则已实际生效
+- Decision: 审计报告 = 声明列表，每条必须携带机械证据（file:line / 命令 / exit code）；验证 = 机械执行（git log / grep / 跑脚本，零新基建）；通过标准 = 可验证声明 100% 机械通过 + 无证据/不可验证的声明显式标 UNVERIFIED（不当作通过）；异模型/异视角仅**按条**用于机械验证覆盖不了的设计判断（按需计费，不进主流程）
+- Rationale: 独立性 = checker ≠ claimer，最强的 checker 不是异模型而是地面真相（确定性命令无盲区）；两次翻车都可被机械验证拦截（查调用链、跑 print 模式）；异模型共享先验、全量使用是重武器（D-045 4 视角先例），只在机械验证碰壁的残留子集上开
+- Alternatives: 异模型/异视角全量交叉审计（否决：D-036 成本否决；D-045 重武器按条窄用）；保持同模型纯评审（否决：两次翻车证明"自己相信≠验证过"）
+- Confidence: high（两次翻车实证 + 用户要求最小收敛 + 审计协议已含此原则并生效）
+- Date: 2026-08-10T15:31:00.000Z
+
+## D-062: Q-A-D 事件驱动写入——Q/A 节点 harness 自动、D 节点可选工具、关系边自动维护 [Accepted]
+- Context: 用户「我想法是，直接在用户Q事件和END事件的时候触发写入，并且维护关系边，ai决策d，则作为'工具提供'，哪怕d一直ai不做，也不影响起效？」（convlog 2914 行，已核实）；前轮已确认 Q-A-D 数据形状（convlog 2872/2882：Q←convlog、D←decision_add→chain.md、A←审计五维复审/CI 验证证据，且 A 必须带验证证据而非自述）
+- Decision: 三路分工：Q 节点 = input 事件（harness 自动写，不依赖 AI）；A 节点 = agent_end 事件（harness 自动写，内容 = 自动可收集的机械证据：本轮文件变更/工具错误数/最终消息摘要/关键 toolResult 验证输出，从 agent_end 事件的 toolResults/usage 提取，零模型开销）；D 节点 = record_decision 工具（AI 主动调用，可选不阻塞——AI 从不调用也不影响 Q→A 落盘和图谱可用）；关系边写入时自动维护（Q→A、D→Q、D supersede D'）；防膨胀：连续多轮无 D 无文件变更的 Q-A 自动合并为一个节点
+- Rationale: 事件驱动强制 vs 工具可选的分置正确——Q/A 是 harness 强制（AI 不配合也形成），D 是工具提供（用不用都不影响图谱成立）；A 带机械证据延续 D-061 纪律（声称≠事实，A 不能是"本轮完成"空壳）；防膨胀规则控制图谱规模（无物化副作用的 Q-A 合并）
+- Alternatives: 依赖 AI 主动写 Q/A（否决：AI 不调用则图谱断裂，违背"AI 不配合也形成"）；A 只写"本轮完成了"（否决：空壳声称，正是 D-061 要消灭的）；每条 Q 独立成对（否决：无副作用的连续轮次膨胀图谱）
+- Confidence: medium（用户明确提出设计 + 主 agent 确认成立 + 与 D-060/D-061 自洽；未落地未实现——设计确认阶段）
+- Date: 2026-08-10T15:31:00.000Z
+
+## D-063: 生产运维防护——可逆性门禁三档（AI YOLO 自由度 = 操作可逆性） [Accepted]
+- Context: 用户「简单的说，因为减少工作量需要ai yolo, 又因为ai本身的不稳定性，可能搞坏生产环境需要某种可回滚门禁。这是最矛盾的」（convlog 2922 行，已核实）；主 agent（convlog 2928 行）回答：矛盾是假象——「过程门禁」（每步都要人审批）才与 YOLO 冲突，换成「结果门禁」即不冲突；按不可逆性分三档：完全可逆（改配置/部署/DB 有 dump）→ 直接 YOLO 零人工、半可逆（迁移/扩容/发版+清缓存）→ 自动预检+失败自动回滚、不可逆（删数据/删机器/改 schema 丢列）→ 结构性锁死（第二人确认/根本执行不了）；回滚自动化程度 = AI 可以大胆多少；真正的矛盾是「回滚的完整度 vs 操作覆盖范围」；用户 2938「所以社区有方案吗」→ 2942 行社区调研：agent-control-plane（审批门禁+预检+熔断+风险累积+事件存储）、boundflow（Go）、XFusion-Agent、GitOps（ArgoCD/Flux self-heal）——方向全部命中可逆性门禁模型
+- Decision: 生产运维防护采用「结果门禁」模型：AI 的 YOLO 自由度 = 操作的可逆性（而非信任度）；人从「批准每次操作」移到「批准不可逆动作」（一单几十次/年）；反向兜底 = 健康探针失败 30 秒内自动还原，人只在自动兜不住时才被叫醒；省下的工作量投在「把更多操作变成可回滚」（正循环）
+- Rationale: 过程门禁每步消耗人 = 与 YOLO 目标直接冲突（用户指出的核心矛盾）；可逆性门禁把破坏代价从「事故」降级为「一次自动回滚」；只在真正的红线处消耗人 = 真正的省人；社区三类方案独立收敛到同一模型佐证方向
+- Alternatives: 过程门禁（否决：每步审批消耗工作量，与 YOLO 冲突）；沙箱强制隔离（否决：防恶意≠防手滑，违背轻量原则）；无门禁裸奔（否决：AI 不稳定性现实存在）
+- Confidence: medium（用户明确提出矛盾 + 主 agent 方案成型 + 社区调研佐证；未落地未实现——设计确认阶段，落地待下轮）
+- Date: 2026-08-10T15:44:00.000Z
+
+## D-064: Q-A-D 落地形式——零依赖扩展 + 纯文件账本（选项 C，否决 ctx_knowledge 配置/插件依赖） [Accepted]
+- Context: 用户「所以这形式，是直接下载ctx_knowledge配置，还是做一个依赖ctx_knowledge的插件」（convlog 2930 行，已核实）；主 agent（convlog 2934 行）回答：都不是——选项 C：零依赖扩展 + 纯文件账本（.pi/qad/ledger.jsonl），ctx_knowledge 只是可选的读侧投影；选项对比：A 直接下载 ctx_knowledge 配置（账本=工具内部，工具挂了账本全丢）、B 依赖 ctx_knowledge 的插件（写入失败/换工具数据锁死）、C 独立扩展写文件（零依赖、事件钩子自动写不依赖 AI、关系边 id 引用自维护）；与 D-060「真相在文件、不形成对其他工具依赖」原则一致；D-062 已定 Q/A 事件驱动 + D 可选工具；主 agent 自述（convlog 2936 行）Q-A-D 扩展未开工、D-062 落地断言（agent_end toolResults 可提取性）待落地验证
+- Decision: Q-A-D 落地选选项 C：零依赖扩展 + 纯文件账本（.pi/qad/ledger.jsonl）；Q=input 事件、A=agent_end 事件（harness 自动写，不依赖 AI）、D=record_decision 工具（AI 可选调用，不影响图谱成立）；关系边写入时自动维护（Q→A、D→Q、D supersede D'）；ctx_knowledge 仅作可选跨会话召回投影（wakeup 注入，lean-ctx knowledge import 可重建，非必需）；落地顺序：先独立跑通扩展（~150 行）再决定是否接 ctx_knowledge 投影；落地时第一个要验证的点 = agent_end 的 toolResults 是否真带够写 A 节点的机械证据字段
+- Rationale: A/B 共同病根 = 把真相（账本）放进工具的肚子里，工具升级/被换/被删数据跟着没——正是 D-060 反对的「形成依赖」换马甲；C 符合 D-051 通解（工具是真相的视图，不是容器）+ D-060 原则；文件可搬可读可 git 版本化；事件钩子自动写不依赖 AI 自觉
+- Alternatives: A 直接下载 ctx_knowledge 配置（否决：账本=工具内部，工具挂了全丢）；B 依赖 ctx_knowledge 的插件（否决：写入失败/数据锁死，形成工具依赖）
+- Confidence: medium（用户提问驱动 + 主 agent 明确选 C + 与 D-060/D-062 自洽；未落地——扩展未开工，toolResults 可提取性为设计断言待验证）
+- Date: 2026-08-10T15:44:00.000Z
+
+## D-065: convlog 会话隔离——行尾 runId 标记 + 审计者按会话过滤（治"审错会话"根因） [Accepted]
+- Context: 用户「这个结对审计是不是审错了」「审错会话了」（convlog 2980/2982 行，已核实）；主 agent（2992）定位根因：convlog.md 混了两个对话流（本会话 + pi-pair 开发会话并发 append 同一文件、行序交错）；已代码核实：convlogPath(cwd) = <cwd>/.pi/decision-auditor/convlog.md（pi-pair lib/chain-store.ts:424-426）、appendConv（:429-445）行格式 `## 👤 用户: <text>` 无 run/session 标识、写入点 decision-chain.ts:1010 pi.on("message_end")——任何 cwd 解析到 C:\Users\Nuctori 的 pi 实例都触发写同一文件；后果：D-060/D-061/D-062/D-064 的触发用户消息（2888/2898/2914/2930 行等）来自另一 pi-pair 开发会话而非本会话，本会话真正归属仅 D-063——审计者跨会话入链，决策溯源失真；用户「pi-pair 的项目地址是哪，现在这个bug修了吗」（2996）→ 主 agent（3000）：项目 C:\Users\Nuctori\pi-pair（remote github.com/Nuctori/pi-pair.git、v1.0.13 6c39d23，git log 已核实）、bug 未修、提出最小修复方案（~30 行全在 pi-pair 内）；用户「开修」（3002）批准；主 agent（3004）确认工作区 2 个未提交改动仅为 prettier 格式化；设计定稿（3018）：行尾 runId 标记 + 审计者 prompt 注入过滤规则（多实例边缘场景、最小改动，不采用按会话分文件）；实现进行中（3020/3026/3030：chain-store.ts 已完成、decision-chain.ts 加 RUN_ID 常量 + 调用点 + 三处 prompt 规则，edit 快照失效改用 ctx_edit）——日志窗口结束时未完成未验证
+- Decision: convlog 会话隔离修复：appendConv 行尾附带 run/session 标识（RUN_ID 标记），审计者任务注入过滤规则按标识只读本会话行；执行时顺带标注 D-060~D-062/D-064 的来源会话（pi-pair 开发会话，非本会话）
+- Rationale: 根因 = 共享 convlog 无会话隔离（多实例同 cwd 并发 append 同一文件）；审错会话 = 审计者基于他会话消息入链（D-060/61/62/64 触发均来自 pi-pair 开发会话），损害决策链溯源与"本会话"语义；写入端标识 + 读取端过滤 = 治本且最小（~30 行、pi-pair 内、零新依赖）；不按会话分文件 = 避免破坏既有行号引用与审计状态机
+- Alternatives: 按会话分文件（否决：改动面大、既有 convlog 行号引用全断）；保持现状（否决：串扰持续，用户已两次质疑）；审计者侧猜测过滤（否决：无标识无从可靠区分）
+- Confidence: medium（根因代码级核实 + 用户批准 + 设计定稿均已核实；实现未完成未验证——落地后需按机制完整性复审 runId 写入与过滤规则可达性）
+- Date: 2026-08-10T16:13:05.000Z

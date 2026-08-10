@@ -50,7 +50,7 @@ nest.destroy();                // 幂等；忘记调用由 Drop 兜底
 
 ## 状态
 
-**P0 + P1 + 两轮审计修复完成**：32 测试 + 1 doc-test 全绿，clippy 全绿，**Miri（Tree Borrows）32/32 零 UB**。
+**P0 + P1 + P2 + 两轮审计修复完成**：48 测试 + 1 doc-test 全绿，clippy 全绿，**Miri（Tree Borrows）零 UB**，C 端到端 + **expr E2E 对比**全绿。
 
 | P1 项 | 状态 |
 | --- | --- |
@@ -129,6 +129,28 @@ nest.destroy();                // 幂等；忘记调用由 Drop 兜底
 | churn（alloc+collect 循环） | 4.2M obj/s | free-list 复用生效 |
 
 `cargo bench --bench gc` 复现（多采样取中位数）。
+
+## E2E 示例：Go 表达式求值器 1:1 还原（expr-lang/expr 风格）
+
+以真实 Go 项目 **expr-lang/expr**（7.9k★，MIT）为蓝本，用 GOOSE 1:1 还原其核心——表达式求值器（AST 对象图 + Pratt 解析 + 求值），证明库的表达能力。CI 中与 Go 原版语义逐行对比。
+
+| | Rust（GOOSE） | Go |
+| --- | --- | --- |
+| 实现 | `examples/expr_eval.rs` | `examples/expr-go/main.go` |
+| 语义 | 同：数字/字符串/布尔/标识符、一元、算术/比较/逻辑、三元、函数调用 | 同 |
+| AST 管理 | **GOOSE Island**（Nest + 裸指针字段 + 保守扫描保活 + 整体 destroy） | 运行时 GC |
+| 外部驱动 | Handle 弱引用进入，递归遍历裸指针对象图 | 直接指针 |
+| 结果 | 14 个表达式两端输出**逐字节一致**（CI `diff` 门禁） | 同 |
+
+```bash
+cargo run --release --example expr_eval      # GOOSE 版
+go run examples/expr-go/main.go              # Go 版
+```
+
+**对比结论**：
+- AST 在 GOOSE 中构建/遍历/销毁的方式与 Go 中几乎 1:1——但内存管理从「运行时 GC 全局托管」变为「区域化 Island：分配即注册、collect/destroy 由你驱动」，且无需任何 derive/宏侵入（保守路径，类型零负担）。
+- 每表达式一个 Nest → 求值完整体销毁，无跨请求残留；多表达式共享岛则 collect 只回收本次不可达子图。
+- CI 门禁保证语义一致（`diff` 14 行输出），避免「重写漂移」。
 
 ## MVP 已知限制
 

@@ -145,6 +145,27 @@ impl Nest {
         b.cap.saturating_sub(b.bump) + free
     }
 
+    /// 在岛内分配字符串缓冲（零填充 + 拷贝；与节点一起销毁）。
+    pub fn alloc_raw_str(&self, s: &str) -> *mut u8 {
+        let bytes = s.as_bytes();
+        let (_obj, payload, _total, _gen) = self.alloc_block(1, bytes.len(), None, None);
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), payload as *mut u8, bytes.len());
+        }
+        payload as *mut u8
+    }
+
+    /// 从裸指针导出 Handle（示例/FFI 用；`addr` 必须指向存活对象 payload）。
+    pub fn export_raw<T>(&self, addr: usize) -> Option<Handle<T>> {
+        let (_id, gen) = self.resolve_addr(addr)?;
+        Some(Handle {
+            nest_id: self.nest_id,
+            addr,
+            generation: gen,
+            _marker: std::marker::PhantomData,
+        })
+    }
+
     /// Nest 是否存活（未 destroy）。C 侧 destroy 后操作守卫（MD-2）。
     pub(crate) fn is_alive(&self) -> bool {
         !self.inner.borrow().destroyed
