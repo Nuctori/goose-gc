@@ -228,6 +228,22 @@ go run examples/template-go/main.go [--serve]
 - **同样复杂的模板 AST**：Go 版用指针 + 运行时 GC；GOOSE 版用 `GC` 字段 + `derive(Trace)`——**渲染/求值代码零 unsafe**（嵌套 `with` 安全遍历），对象图存活由 GC 编译期校验，非裸指针漫游。
 - **运行期解耦**：编译（AST 对象图）在 Island 完成 → Handle 缓存跨请求 → 渲染纯安全 Rust（`--serve`：**236K req/s**，模板集缓存 + 继承 + 分代）。
 
+## 生命周期委托句柄 `H<'a, T>`（P5，monad 化 Handle）
+
+`Handle` 是纯值弱引用——使用要 `nest.with(&h, |gc| gc.with(...))` 两层闭包 + 外部 nest 引用。
+**`H<'a, T>` 委托 nest 生命周期**（持 `&'a Nest` + `Handle`）——self-contained 的 monad 操作：
+
+```rust
+let hd: H<Node> = nest.delegate(&handle);
+let sum = ha.flat_map(|a| hb.map(|b| a.val + b.val)); // 一层链，跨对象组合
+hd.map(|root| { /* 闭包内 &T 安全：pin 校验 + 对象级借用内部完成 */ });
+```
+
+- **开发流程提升**：两层闭包 → 一层；外部 nest 引用消除；`flat_map` 链式组合（Option 语义 = monad）
+- **语义权衡（对称性）**：委托期 `collect(&mut self)` 被借用检查冻结（对象稳定，map 必成功若创建时存活）；`collect_minor(&self)` 兼容（分代工作流不受影响）；`handle()` 可降级回弱引用世界
+- **模板引擎集成**：渲染入口 `H.map` 替代 `nest.with` 两层（render.rs）
+- `H` 是 `Copy`（& + 值）；6 个 TDD 测试全绿
+
 ## MVP 已知限制
 
 - 同一 Nest 不支持 scope 内 collect（编译期拦截，HR-2 设计使然）

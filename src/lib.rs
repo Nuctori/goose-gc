@@ -25,7 +25,7 @@ pub use crate::c_api::{
     gn_root_unregister, gn_scope_enter, gn_scope_exit, gn_scope_t,
 };
 pub use crate::gc::GC;
-pub use crate::handle::Handle;
+pub use crate::handle::{Handle, H};
 pub use crate::nest::{Nest, Root};
 pub use crate::scan::MarkStats;
 pub use crate::scope::ScopeGuard;

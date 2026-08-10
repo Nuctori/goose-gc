@@ -91,15 +91,15 @@ impl<'a> TemplateSet<'a> {
                 });
             self.render_template_with(parent_h, env, out, depth + 1);
         } else {
-            self.nest.with(&h, |gc| {
-                gc.with(|root| {
-                    let mut scope = Scope::new(env.clone());
-                    let local_blocks = std::mem::take(&mut self.blocks);
-                    for child in &root.children {
-                        child.with(|c| self.render_node(c, &mut scope, out));
-                    }
-                    self.blocks = local_blocks;
-                });
+            // P5：生命周期委托——H.map 一层闭包（替代 nest.with + gc.with 两层）
+            let hd: goose::H<Node<'a>> = self.nest.delegate(&h);
+            let _ = hd.map(|root| {
+                let mut scope = Scope::new(env.clone());
+                let local_blocks = std::mem::take(&mut self.blocks);
+                for child in &root.children {
+                    child.with(|c| self.render_node(c, &mut scope, out));
+                }
+                self.blocks = local_blocks;
             });
         }
     }

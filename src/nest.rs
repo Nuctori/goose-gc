@@ -183,6 +183,12 @@ impl Nest {
         }
     }
 
+    /// P5：生命周期委托——Handle → `H<'a, T>`（self-contained monad 化操作）。
+    /// 委托期持有 `&'a Nest`：`collect_minor` 兼容，`collect(&mut self)` 被借用检查冻结。
+    pub fn delegate<T>(&self, h: &Handle<T>) -> crate::handle::H<'_, T> {
+        crate::handle::H::new(self, *h)
+    }
+
     /// P4：持续 pin（对应 C 侧 `gn_root_register`/import）。Handle 是弱引用，
     /// pin 使对象进入 pins 集（引用计数），跨 collect 存活。返回守卫，drop 时解除。
     ///

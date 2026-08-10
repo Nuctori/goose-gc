@@ -39,6 +39,55 @@ impl<T> Handle<T> {
     }
 }
 
+/// 生命周期委托句柄（P5）：持 `&'a Nest` + `Handle<T>`——self-contained 的 monad 化操作。
+///
+/// 与 `Handle` 的区别：`Handle` 是纯值（弱引用，需外部 `nest.with` 两层闭包）；
+/// `H` 委托 nest 的生命周期——`h.map(|v| ...)` 一层闭包取值，内部完成 pin 校验 + 借用。
+///
+/// 权衡（生命周期委托的对称性）：
+/// - 委托期内 `collect(&mut self)` 被借用检查冻结（对象稳定，map 必成功——若创建时存活）
+/// - `collect_minor(&self)` 兼容（分代工作流不受影响）
+/// - 可 `handle()` 降级回弱引用世界
+pub struct H<'a, T> {
+    nest: &'a crate::nest::Nest,
+    handle: Handle<T>,
+}
+
+impl<'a, T> H<'a, T> {
+    pub fn new(nest: &'a crate::nest::Nest, handle: Handle<T>) -> Self {
+        H { nest, handle }
+    }
+
+    /// 进入对象（monad map）：闭包内 `&T` 安全（对象级借用 + pin 校验）。
+    /// 返回 `None` = Handle 已失效（创建委托时对象已回收/地址复用）。
+    pub fn map<R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        self.nest.with(&self.handle, |gc| gc.with(f))
+    }
+
+    /// monad flat_map：闭包内 `&T`，返回 `Option<U>`（链式组合多对象）。
+    pub fn flat_map<U>(&self, f: impl FnOnce(&T) -> Option<U>) -> Option<U> {
+        self.nest.with(&self.handle, |gc| gc.with(f)).flatten()
+    }
+
+    /// 降级回弱引用 Handle（可存储/跨委托传递）。
+    pub fn handle(&self) -> Handle<T> {
+        self.handle
+    }
+
+    /// 被委托对象的 payload 地址。
+    pub fn addr(&self) -> usize {
+        self.handle.addr()
+    }
+}
+
+// 手动 Copy/Clone：`&'a Nest` + `Handle`（均 Copy），与 T 的 trait 无关。
+impl<T> Copy for H<'_, T> {}
+impl<T> Clone for H<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
 impl<T> std::fmt::Debug for Handle<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Handle")
