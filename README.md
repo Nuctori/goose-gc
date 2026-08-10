@@ -11,7 +11,7 @@
 | --- | --- |
 | `Nest` | 独立 GC 堆 + 户籍表（分配即注册，扫描即正义） |
 | `nest_scope!` | 唯一边界宏；`GC<T>` 生命周期绑定 guard，逃逸被编译期拦截 |
-| `GC<'scope, T>` | 巢内引用，闭包访问（with/with_mut + 借用标志），绝不出现在 struct 字段 |
+| `GC<'scope, T>` | 巢内引用，闭包访问（with/with_mut + 借用标志）；保守路径下不出现在 struct 字段（精确路径经 derive(Trace) 可作字段） |
 | `Handle<T>` | 跨边界弱引用，`(nest_id, addr, generation)` 三重校验 |
 | `collect()` / `destroy()` | 外部驱动；destroy 幂等，`Drop` 兜底 |
 
@@ -50,7 +50,7 @@ nest.destroy();                // 幂等；忘记调用由 Drop 兜底
 
 ## 状态
 
-**P0 + P1 + P2 + 两轮审计修复完成**：48 测试 + 1 doc-test 全绿，clippy 全绿，**Miri（Tree Borrows）零 UB**，C 端到端 + **expr E2E 对比**全绿。
+**P0 + P1 + P2 + P4/P5 + 三轮审计修复完成**：66 测试 + 1 doc-test 全绿，clippy 全绿，**Miri（Tree Borrows）零 UB**，C 端到端 + **expr E2E 对比**全绿。
 
 | P1 项 | 状态 |
 | --- | --- |
@@ -195,7 +195,7 @@ go run examples/expr-go/main.go [--bench]                   # Go 原版语义
 
 | 层 | 手段 | 状态 |
 | --- | --- | --- |
-| 单元/集成 | 54 测试（lib/basic/c_api/fuzz/p1/p2/p3/p4/production/smoke/steps/stress/doc） | ✅ 全绿 |
+| 单元/集成 | 66 测试（lib/basic/c_api/fuzz/p1/p2/p3/p4/p5/p6/production/smoke/steps/stress/doc） | ✅ 全绿 |
 | 语义 1:1 | E2E 三端（保守/精确/Go）14 表达式 diff 门禁 | ✅ CI |
 | **生产形态** | `tests/production.rs`：请求循环无残留 / 共享分代 / old→young 记录集 / 长跑稳定 / Handle 失效 | ✅ CI |
 | **E2E 服务模拟** | `--serve`：10000 请求/每请求独立 Nest（97370 req/s） | ✅ CI |
@@ -240,7 +240,7 @@ hd.map(|root| { /* 闭包内 &T 安全：pin 校验 + 对象级借用内部完�
 ```
 
 - **开发流程提升**：两层闭包 → 一层；外部 nest 引用消除；`flat_map` 链式组合（Option 语义 = monad）
-- **语义权衡（对称性）**：委托期 `collect(&mut self)` 被借用检查冻结（对象稳定，map 必成功若创建时存活）；`collect_minor(&self)` 兼容（分代工作流不受影响）；`handle()` 可降级回弱引用世界
+- **语义权衡（对称性）**：委托期 `collect(&mut self)` 被借用检查冻结；`collect_minor(&self)` 兼容（分代工作流不受影响）——但委托**不 pin**：目标若为 young 且不可达，minor 可回收 → `map` 返回 `None`（弱引用语义保留，非必成功）；`handle()` 可降级回弱引用世界
 - **模板引擎集成**：渲染入口 `H.map` 替代 `nest.with` 两层（render.rs）
 - `H` 是 `Copy`（& + 值）；6 个 TDD 测试全绿
 
@@ -248,4 +248,4 @@ hd.map(|root| { /* 闭包内 &T 安全：pin 校验 + 对象级借用内部完�
 
 - 同一 Nest 不支持 scope 内 collect（编译期拦截，HR-2 设计使然）
 - C 侧 `gn_nest_destroy` 语义 = free（幂等保证属 Rust 层）
-- 32 位目标、多线程、P2 混合精确路径未实现（见 PDR §8.3）
+- 多线程 Nest（P2 roadmap）；分代 minor 为长命堆工作流（每帧 minor + 周期 major）

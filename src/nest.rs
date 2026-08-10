@@ -143,14 +143,20 @@ impl Nest {
         }
     }
 
-    /// 可用堆空间（cap - bump + free-list 总量；C 侧堆满预检，H2）。
-    pub(crate) fn available(&self) -> usize {
+    /// 最大连续可用（free-list 最大块 vs bump 剩余；P6-B2：碎片化时预检
+    /// 必须比对连续块——available() 总量会让碎片堆预检通过但实际分配失败）。
+    pub(crate) fn max_contiguous(&self) -> usize {
         let b = self.inner.borrow();
-        let free: usize = b.free_list.iter().map(|f| f.size).sum();
-        b.cap.saturating_sub(b.bump) + free
+        let free_max = b.free_list.iter().map(|f| f.size).max().unwrap_or(0);
+        let bump_left = b.cap.saturating_sub(b.bump);
+        free_max.max(bump_left)
     }
 
-    /// 在岛内分配字符串缓冲（零填充 + 拷贝；与节点一起销毁）。
+    /// 在岛内分配字符串缓冲（零填充 + 拷贝）。
+    ///
+    /// 契约（构建期专用）：返回的裸指针指向未注册户籍表的字节块——`collect` 永不回收
+    /// （不可被 Handle 管理），`destroy` 才释放；调用方须保证在 Nest 存活期内使用，
+    /// 且不将指针用于保活对象（与 `GC::as_ptr` 同约束）。示例（模板引擎）用它存字符串字面量。
     pub fn alloc_raw_str(&self, s: &str) -> *mut u8 {
         let bytes = s.as_bytes();
         let (_obj, payload, _total, _gen) = self.alloc_block(1, bytes.len(), None, None);
@@ -193,7 +199,11 @@ impl Nest {
     /// pin 使对象进入 pins 集（引用计数），跨 collect 存活。返回守卫，drop 时解除。
     ///
     /// 用途：Rust 侧长生命周期引用（old 骨架、跨请求缓存）。
-    pub fn pin<T>(&self, h: &Handle<T>) -> PinGuard<T> {
+    /// # Safety
+    /// 调用方必须保证 `PinGuard` 的 drop 先于 `Nest` 结构体的 drop
+    /// （守卫持 `*const Nest`，Nest 先 drop 后解引用 = UB）。
+    /// `destroy()` 是安全的（守卫以 is_alive 防御）；违反的是「Nest 结构体先于守卫 drop」。
+    pub unsafe fn pin<T>(&self, h: &Handle<T>) -> PinGuard<T> {
         match self.resolve_addr(h.addr) {
             Some((id, _gen)) => {
                 *self.inner.borrow_mut().pins.entry(id).or_insert(0) += 1; // 引用计数 +1（HR-2）

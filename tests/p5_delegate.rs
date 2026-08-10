@@ -85,7 +85,7 @@ fn h_delegation_allows_minor_blocks_major() {
         let n = alloc_node(s, 1);
         nest.export_raw::<Node>(n as usize).unwrap()
     });
-    let _pin = nest.pin(&h);
+    let _pin = unsafe { nest.pin(&h) };
     let hd: H<Node> = nest.delegate(&h);
     // minor 可跑（&self 与委托共存）
     nest.collect_minor();

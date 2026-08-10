@@ -258,7 +258,7 @@ pub unsafe extern "C" fn gn_alloc_dtor(
         }
         // HR-1/H-2 + F-O：size 预检（含 header_off+Header::SIZE+对齐余量 ≈ size+72），
         // 溢出/超限/堆满返回 NULL（碎片化下 available 可能 ≥ size 但无整块容纳 total）
-        if size.saturating_add(crate::header::Header::SIZE + 16) > nest.available() {
+        if size.saturating_add(crate::header::Header::SIZE + 16) > nest.max_contiguous() {
             return std::ptr::null_mut();
         }
         let drop_fn = dtor.map(DropKind::C);
@@ -293,13 +293,10 @@ pub unsafe extern "C" fn gn_export(scope: *mut gn_scope_t, ptr: *mut u8) -> gn_h
         let addr = ptr as usize;
         // 先校验存活表命中再读头（LW-3）
         match nest.resolve_addr(addr) {
-            Some((id, gen)) if id != 0 => {
-                let _ = id;
-                gn_handle_t {
-                    addr: addr as u64,
-                    generation: gen,
-                }
-            }
+            Some((id, gen)) if id != 0 => gn_handle_t {
+                addr: addr as u64,
+                generation: gen,
+            },
             _ => zero,
         }
     })

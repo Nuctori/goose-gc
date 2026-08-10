@@ -31,8 +31,10 @@ pub fn collect(inner: &mut NestInner) {
 /// 只 sweep young。old 对象不动（跨 minor 稳定存活）。
 /// Lua 5.4/5.5 语义：young 存活晋升，old→young 引用由写记录集保活。
 pub fn collect_minor(inner: &mut NestInner) {
+    // P6-B1：dirty 在此消费（&mut 层 drain）——sweep 晋升的新 dirty 留到下轮。
+    let dirty: Vec<u64> = inner.dirty.drain().collect();
     let mut stats = MarkStats::default();
-    mark_minor(&*inner, &mut stats);
+    mark_minor(&*inner, &mut stats, dirty);
     sweep_minor(inner);
     inner.last_stats = stats;
 }
@@ -44,7 +46,7 @@ pub fn collect_minor(inner: &mut NestInner) {
 ///   - old 且非 dirty：跳过（不变量：无 young 引用）
 ///   - dirty old 展开发现的 young 压同一栈——主循环继续标记 + 展开（链式不漏）
 ///   - old 的 visited 借用 mark 位（major 全量复位；minor 不 sweep old，无冲突）
-fn mark_minor(inner: &NestInner, stats: &mut MarkStats) {
+fn mark_minor(inner: &NestInner, stats: &mut MarkStats, dirty: Vec<u64>) {
     // 只复位 young 的 mark 位（old 的 mark 位在 major 后已清；minor 不碰 old）
     for meta in &inner.objects {
         let hdr = unsafe { &mut *header_of_mut(meta.addr as *mut u8) };
@@ -55,10 +57,11 @@ fn mark_minor(inner: &NestInner, stats: &mut MarkStats) {
 
     let heap_end = inner.base as usize + inner.cap;
 
-    // 统一工作栈：roots + pins + dirty old
+    // 统一工作栈：roots + pins + dirty old（dirty 已在 collect_minor 层 drain）
     let mut stack: Vec<u64> = inner.roots.iter().copied().collect();
     stack.extend(inner.pins.keys().copied());
-    stack.extend(inner.dirty.iter().copied());
+    stack.extend(dirty.iter().copied());
+    let dirty_set: std::collections::HashSet<u64> = dirty.into_iter().collect();
     while let Some(id) = stack.pop() {
         let Some(&idx) = inner.id_index.get(&id) else {
             continue;
@@ -67,7 +70,7 @@ fn mark_minor(inner: &NestInner, stats: &mut MarkStats) {
         let hdr = unsafe { &mut *header_of_mut(meta.addr as *mut u8) };
         if hdr.age >= crate::header::Header::AGE_OLD {
             // old：仅 dirty 且未 visited 才展开（找 young 引用）
-            if inner.dirty.contains(&id) && hdr.mark == 0 {
+            if dirty_set.contains(&id) && hdr.mark == 0 {
                 hdr.mark = 1; // visited（借用 mark 位）
                 expand_children(inner, &mut stack, meta, hdr, stats, heap_end);
             }
@@ -154,11 +157,15 @@ fn sweep_minor(inner: &mut NestInner) {
         if keep {
             if is_young {
                 // 晋升：young0 → young1 → old（存活过 minor 才晋升）
-                hdr.age = if hdr.age == crate::header::Header::AGE_YOUNG0 {
-                    crate::header::Header::AGE_YOUNG1
+                if hdr.age == crate::header::Header::AGE_YOUNG0 {
+                    hdr.age = crate::header::Header::AGE_YOUNG1;
                 } else {
-                    crate::header::Header::AGE_OLD
-                };
+                    hdr.age = crate::header::Header::AGE_OLD;
+                    // P6-B1：晋升入 dirty——对象可能在 young 期经 with_mut 写入了 young 引用
+                    //（mark_dirty 当时只记 age >= OLD，young 写不记）；晋升后若不展开，
+                    // 下轮 minor 会漏标其 young 目标（活对象被 sweep = UAF）。
+                    inner.dirty.insert(meta.id);
+                }
             }
             hdr.mark = 0;
         } else {
@@ -172,7 +179,8 @@ fn sweep_minor(inner: &mut NestInner) {
         keep
     });
 
-    inner.dirty.clear(); // 记录集本轮消费完毕（下轮 with_mut 重新记录）
+    // P6-B1：不再清 dirty——mark_minor 开头已 drain 消费旧记录；
+    // 此处保留（晋升插入的）记录供下轮 minor 展开。
     if !freed.is_empty() {
         inner.free_list.extend(freed);
         merge_free_list(&mut inner.free_list);

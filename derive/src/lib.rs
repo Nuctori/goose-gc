@@ -109,7 +109,15 @@ pub fn derive_trace(input: TokenStream) -> TokenStream {
                 }
                 (all, errs)
             }
-            Fields::Unnamed(_) | Fields::Unit => (Vec::new(), Vec::new()),
+            Fields::Unnamed(_) | Fields::Unit => {
+                // P6-F2：元组/单元结构体静默空 Trace = 精确路径漏边（含 GC 字段时 UAF）
+                return syn::Error::new_spanned(
+                    name,
+                    "GOOSE: #[derive(Trace)] 仅支持命名结构体（元组/单元结构体请手写 unsafe impl Trace）",
+                )
+                .to_compile_error()
+                .into();
+            }
         },
         Data::Enum(_) | Data::Union(_) => {
             return syn::Error::new_spanned(

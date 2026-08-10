@@ -41,7 +41,7 @@ fn minor_reclaims_dead_young_keeps_old() {
             let a = alloc_node(s, 1, b);
             nest.export_raw::<Node>(a as usize).unwrap()
         });
-        let _pin = nest.pin(&h);
+        let _pin = unsafe { nest.pin(&h) };
         // 多轮 minor 让 A/B 晋升 old
         for _ in 0..3 {
             nest.collect_minor();
@@ -76,7 +76,7 @@ fn minor_promotes_surviving_young() {
         let n = alloc_node(s, 7, std::ptr::null_mut());
         nest.export_raw::<Node>(n as usize).unwrap()
     });
-    let pin = nest.pin(&h);
+    let pin = unsafe { nest.pin(&h) };
     for _ in 0..2 {
         nest.collect_minor();
     }
@@ -107,7 +107,7 @@ fn old_to_young_write_keeps_young_alive() {
         let a = alloc_node(s, 1, std::ptr::null_mut());
         nest.export_raw::<Node>(a as usize).unwrap()
     });
-    let _pin_a = nest.pin(&h_a);
+    let _pin_a = unsafe { nest.pin(&h_a) };
     for _ in 0..3 {
         nest.collect_minor();
     }
@@ -141,7 +141,7 @@ fn major_resets_survivors_so_next_minor_expands_all() {
         let a = alloc_node(s, 1, std::ptr::null_mut());
         nest.export_raw::<Node>(a as usize).unwrap()
     });
-    let pin = nest.pin(&h_a);
+    let pin = unsafe { nest.pin(&h_a) };
     nest.collect(); // major
                     // major 后存活者 age = young1（不是 old）——保证下轮 minor 可展开
     let age = nest.object_age(h_a.addr());
@@ -167,7 +167,7 @@ fn minor_without_young_is_noop() {
         let n = alloc_node(s, 5, std::ptr::null_mut());
         nest.export_raw::<Node>(n as usize).unwrap()
     });
-    let pin = nest.pin(&h);
+    let pin = unsafe { nest.pin(&h) };
     for _ in 0..3 {
         nest.collect_minor();
     }

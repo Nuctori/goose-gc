@@ -104,7 +104,7 @@ fn bench_generational(old_count: usize, rounds: usize, per_round: usize) -> (f64
                 let n = alloc_gen_node(s, 1);
                 nest.export_raw::<GenNode>(n as usize).unwrap()
             });
-            pins.push(nest.pin(&h));
+            pins.push(unsafe { nest.pin(&h) });
         }
         for i in 0..rounds {
             nest_scope!(nest, |s| {
@@ -129,7 +129,7 @@ fn bench_generational(old_count: usize, rounds: usize, per_round: usize) -> (f64
                 let n = alloc_gen_node(s, 1);
                 nest.export_raw::<GenNode>(n as usize).unwrap()
             });
-            pins.push(nest.pin(&h));
+            pins.push(unsafe { nest.pin(&h) });
         }
         for i in 0..rounds {
             nest_scope!(nest, |s| {

@@ -292,7 +292,7 @@ fn serve() {
     // pin 全部模板（跨请求存活）
     let mut pins = Vec::new();
     for h in ts.templates.values() {
-        pins.push(nest.pin(h));
+        pins.push(unsafe { nest.pin(h) });
     }
 
     // 请求循环：渲染缓存模板 + 分代

@@ -57,7 +57,7 @@ fn service_shared_nest_generational() {
             let n = alloc_node(s, 1, std::ptr::null_mut());
             nest.export_raw::<Node>(n as usize).unwrap()
         });
-        pins.push(nest.pin(&h));
+        pins.push(unsafe { nest.pin(&h) });
     }
     // 请求循环：每请求 1 个 young（不可达）→ minor 回收
     for i in 0..1000u64 {
@@ -84,7 +84,7 @@ fn service_shared_nest_old_to_young_edge() {
         let a = alloc_node(s, 1, std::ptr::null_mut());
         nest.export_raw::<Node>(a as usize).unwrap()
     });
-    let pin_a = nest.pin(&h_a);
+    let pin_a = unsafe { nest.pin(&h_a) };
     for _ in 0..3 {
         nest.collect_minor();
     }
