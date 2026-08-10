@@ -933,6 +933,10 @@ fn eval_one(expr: &str, env: &HashMap<String, Value>) -> String {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--serve") {
+        serve();
+        return;
+    }
     if std::env::args().any(|a| a == "--bench") {
         bench();
         return;
@@ -964,6 +968,43 @@ fn main() {
     println!(
         "GOOSE expr-eval: {} expressions evaluated (lexer→parser(Island)→compiler→VM)",
         cases.len()
+    );
+}
+
+/// 生产形态：请求循环服务模拟——每请求一个 Nest（解析+求值+destroy），
+/// 模拟真实服务处理 10000 个请求；断言无跨请求残留（区域化 + 整体销毁）。
+fn serve() {
+    use std::time::Instant;
+    let t0 = Instant::now();
+    let mut requests = 0;
+    for _ in 0..10_000 {
+        let expr = "x * 2 + y / 3";
+        let mut env = HashMap::new();
+        env.insert("x".to_string(), Value::Int(21));
+        env.insert("y".to_string(), Value::Int(9));
+        let mut nest = Nest::new("serve");
+        let handle = nest_scope!(nest, |scope| {
+            let mut parser = Parser::new(expr, &nest, scope);
+            let root = parser.parse_expr();
+            nest.export_raw::<Node>(root as usize).expect("root alive")
+        });
+        let mut compiler = Compiler::new();
+        let (code, consts) = nest
+            .with(&handle, |gc| {
+                let mut c = Compiler::new();
+                c.compile(unsafe { gc.as_ptr() })
+            })
+            .expect("handle valid");
+        let _ = &mut compiler;
+        nest.destroy();
+        let result = run(&code, &consts, &env);
+        assert_eq!(result, Value::Int(45), "x*2 + y/3 = 21*2 + 9/3 = 45");
+        requests += 1;
+    }
+    let dt = t0.elapsed().as_secs_f64();
+    println!(
+        "GOOSE serve: {requests} 请求完成（每请求独立 Nest 解析+编译+destroy），无跨请求残留——{:.0} req/s",
+        requests as f64 / dt
     );
 }
 

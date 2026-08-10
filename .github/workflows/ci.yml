@@ -40,6 +40,11 @@ jobs:
           fi
           echo "E2E 对比通过：14 个表达式三端求值结果一致"
 
+      - name: 生产集成验证（请求循环 + 分代 + 泄漏 + 长跑）
+        run: |
+          cargo test --release --test production
+          cargo run --release --example expr_eval -- --serve
+
       - name: Build cdylib
         run: cargo build --release
 
