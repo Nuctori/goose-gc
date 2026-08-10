@@ -26,7 +26,7 @@ jobs:
       - name: clippy
         run: cargo clippy --all-targets -- -D warnings
 
-            - name: test (release)
+      - name: test (release)
         run: cargo test --release
 
       - name: E2E 示例对比（Rust GOOSE vs Go 1:1 还原）
