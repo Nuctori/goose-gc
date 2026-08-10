@@ -73,7 +73,7 @@ fuzz_target!(|data: &[u8]| {
                 5 => {
                     // pin + minor（pin 生命周期）
                     if let (Some(n), Some(h)) = (&nest, handles.first()) {
-                        let _pin = n.pin(h);
+                        let _pin = unsafe { n.pin(h) };
                         n.collect_minor();
                     }
                 }
