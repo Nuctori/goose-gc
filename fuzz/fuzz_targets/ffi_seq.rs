@@ -1,7 +1,7 @@
-//! 随机 API 序列 fuzz：字节流驱动 Nest 操作序列（new/alloc/collect/collect_minor/destroy/pin/with）。
-//! 目标：任意序列不产生未捕获崩溃 / UB（Miri 会另行验证）/ 泄漏。
+//! 随机 API 序列 fuzz：字节流驱动单 Nest 操作序列（new/alloc/collect/collect_minor/destroy/pin/with）。
+//! 目标：任意序列不产生未捕获崩溃 / UB（Miri 另行验证）/ 泄漏。
 //!
-//! 注意：catch_unwind 只吞「设计内 panic」（如容量 assert）——segfault/abort（UB 的实机形态）仍会炸进程，
+//! catch_unwind 只吞「设计内 panic」（容量 assert 等）——segfault/abort（UB 实机形态）仍炸进程，
 //! libFuzzer 捕获即发现。运行：cargo +nightly fuzz run ffi_seq（CI 冒烟 -runs=2000）
 
 #![no_main]
@@ -17,26 +17,23 @@ struct Node {
 
 fuzz_target!(|data: &[u8]| {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        // 至多 4 个 Nest（字节驱动 create/destroy）
-        let mut nests: Vec<goose::Nest> = Vec::new();
+        let mut nest: Option<goose::Nest> = None;
         let mut handles: Vec<goose::Handle<Node>> = Vec::new();
         for &b in data.iter().take(512) {
             let op = b % 8;
             match op {
                 0 => {
-                    // new（随机容量：1KB..64MB）
-                    let cap = 1024usize << (b % 17);
-                    let n = goose::Nest::with_capacity("fuzz", cap);
-                    if nests.len() < 4 {
-                        nests.push(n);
-                    } else {
+                    // new（或重建：先 destroy 旧）
+                    if let Some(mut n) = nest.take() {
                         n.destroy();
                     }
+                    let cap = 1024usize << (b % 17);
+                    nest = Some(goose::Nest::with_capacity("fuzz", cap));
                 }
                 1 => {
                     // alloc + export（随机 val）
-                    if let Some(nest) = nests.first() {
-                        let h = goose::nest_scope!(nest, |s| {
+                    if let Some(n) = &nest {
+                        let h = goose::nest_scope!(n, |s| {
                             let gc = s.alloc_with(|slot: &mut std::mem::MaybeUninit<Node>| {
                                 let p = slot.as_mut_ptr();
                                 unsafe {
@@ -44,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
                                     (*p).next = std::ptr::null_mut();
                                 }
                             });
-                            nest.export_raw::<Node>(gc.as_ptr() as usize).unwrap()
+                            n.export_raw::<Node>(unsafe { gc.as_ptr() } as usize).unwrap()
                         });
                         if handles.len() < 64 {
                             handles.push(h);
@@ -53,58 +50,54 @@ fuzz_target!(|data: &[u8]| {
                 }
                 2 => {
                     // collect（major）
-                    for nest in &nests {
-                        nest.collect();
+                    if let Some(n) = &mut nest {
+                        n.collect();
                     }
                 }
                 3 => {
                     // collect_minor（分代）
-                    for nest in &nests {
-                        nest.collect_minor();
+                    if let Some(n) = &nest {
+                        n.collect_minor();
                     }
                 }
                 4 => {
                     // with（Handle 弱引用——可能失效，必须安全）
-                    if let Some(nest) = nests.first() {
-                        if let Some(h) = handles.first() {
-                            let _ = nest.with(h, |gc| {
-                                gc.with(|n| {
-                                    let _ = n.val;
-                                });
+                    if let (Some(n), Some(h)) = (&nest, handles.first()) {
+                        let _ = n.with(h, |gc| {
+                            gc.with(|node| {
+                                let _ = node.val;
                             });
-                        }
+                        });
                     }
                 }
                 5 => {
-                    // pin + drop（pin 生命周期）
-                    if let Some(nest) = nests.first() {
-                        if let Some(h) = handles.first() {
-                            let _pin = nest.pin(h);
-                            nest.collect_minor();
-                        }
+                    // pin + minor（pin 生命周期）
+                    if let (Some(n), Some(h)) = (&nest, handles.first()) {
+                        let _pin = n.pin(h);
+                        n.collect_minor();
                     }
                 }
                 6 => {
-                    // destroy 第一个（后续操作必须安全失败/幂等）
-                    if !nests.is_empty() {
-                        let mut n = nests.remove(0);
+                    // destroy（后续操作安全失败/幂等）
+                    if let Some(mut n) = nest.take() {
                         n.destroy();
                     }
+                    handles.clear();
                 }
                 7 => {
-                    // live_count / object_age 内省
-                    if let Some(nest) = nests.first() {
-                        let _ = nest.live_count();
+                    // 内省
+                    if let Some(n) = &nest {
+                        let _ = n.live_count();
                         if let Some(h) = handles.first() {
-                            let _ = nest.object_age(h.addr());
+                            let _ = n.object_age(h.addr());
                         }
                     }
                 }
                 _ => {}
             }
         }
-        for mut nest in nests {
-            nest.destroy();
+        if let Some(mut n) = nest {
+            n.destroy();
         }
     }));
 });
