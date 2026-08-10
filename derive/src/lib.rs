@@ -86,7 +86,7 @@ fn collect_visits(
         }
         Type::Ptr(_) => {
             // *mut T / Option<*mut T>（Option 已在上面包好）：保守访问值
-            out.push(quote! { __v.visit_raw(#access as *mut u8); });
+            out.push(quote! { __v.visit_raw((*#access) as *mut u8); });
         }
         _ => {}
     }

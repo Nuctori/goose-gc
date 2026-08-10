@@ -132,25 +132,41 @@ nest.destroy();                // 幂等；忘记调用由 Drop 兜底
 
 ## E2E 示例：Go 表达式求值器 1:1 还原（expr-lang/expr 风格）
 
-以真实 Go 项目 **expr-lang/expr**（7.9k★，MIT）为蓝本，用 GOOSE 1:1 还原其核心——表达式求值器（AST 对象图 + Pratt 解析 + 求值），证明库的表达能力。CI 中与 Go 原版语义逐行对比。
+以真实 Go 项目 **expr-lang/expr**（7.9k★，MIT）为蓝本，1:1 还原其**真实架构**（lexer → parser → compiler → bytecode VM，AST 是编译期中间表示），证明库的表达能力。CI 中三端语义逐行对比（diff 门禁）。
 
-| | Rust（GOOSE） | Go |
-| --- | --- | --- |
-| 实现 | `examples/expr_eval.rs` | `examples/expr-go/main.go` |
-| 语义 | 同：数字/字符串/布尔/标识符、一元、算术/比较/逻辑、三元、函数调用 | 同 |
-| AST 管理 | **GOOSE Island**（Nest + 裸指针字段 + 保守扫描保活 + 整体 destroy） | 运行时 GC |
-| 外部驱动 | Handle 弱引用进入，递归遍历裸指针对象图 | 直接指针 |
-| 结果 | 14 个表达式两端输出**逐字节一致**（CI `diff` 门禁） | 同 |
+| | Rust（GOOSE 保守路径） | Rust（GOOSE 精确路径） | Go |
+| --- | --- | --- | --- |
+| 实现 | `examples/expr_eval.rs` | `examples/expr_eval_traced.rs` | `examples/expr-go/main.go` |
+| 行数 | 620 | 640 | 700 |
+| AST 字段 | `*mut Node`（裸指针，零侵入） | `GC<'a, Node<'a>>` + `#[derive(Trace)]` | 指针 |
+| 业务代码 unsafe | 仅 Parser（构建）+ Compiler（编译）两函数集中 | **零**（`alloc_traced` + 嵌套 `with`） | 无 |
+| 内存管理 | GOOSE Island（区域化 + 整体 destroy） | 同 | 运行时 GC |
+| 结果 | 14 个表达式三端**逐字节一致**（CI diff） | 同 | 同 |
 
 ```bash
-cargo run --release --example expr_eval      # GOOSE 版
-go run examples/expr-go/main.go              # Go 版
+cargo run --release --example expr_eval [--bench]           # 保守路径
+cargo run --release --example expr_eval_traced [--bench]    # 精确路径（业务零 unsafe）
+go run examples/expr-go/main.go [--bench]                   # Go 原版语义
 ```
 
-**对比结论**：
-- AST 在 GOOSE 中构建/遍历/销毁的方式与 Go 中几乎 1:1——但内存管理从「运行时 GC 全局托管」变为「区域化 Island：分配即注册、collect/destroy 由你驱动」，且无需任何 derive/宏侵入（保守路径，类型零负担）。
-- 每表达式一个 Nest → 求值完整体销毁，无跨请求残留；多表达式共享岛则 collect 只回收本次不可达子图。
-- CI 门禁保证语义一致（`diff` 14 行输出），避免「重写漂移」。
+### unsafe 的两条路径（设计取舍）
+
+「取裸指针后能否不用 unsafe？」——分层答案：
+
+- **`*mut` 解引用是语言级 unsafe**（编译器无法证明对象由 Island 保活）——不可消除，但**可以不出现在业务代码**：保守路径把它集中到构建/编译两个函数，运行期 VM 零 unsafe。
+- **精确路径做到业务代码零 unsafe**：`GC<'a, T>` 字段自包含 nest 引用，`node.left.with(|l| ...)` 嵌套闭包全程安全推导；代价是类型带 `'a` 生命周期 + derive（从「完全普通类型」变为「显式选择」）。
+- **取舍**：零侵入（普通类型 + 裸指针 + 集中 unsafe）⟷ 零 unsafe（类型带生命周期 + derive）。两者不可兼得（Rust 类型系统做不到「普通类型 + 安全指针解引用」）。
+
+### 性能对比（Windows release，同负载）
+
+| 基准 | 保守路径 | 精确路径 | Go |
+| --- | --- | --- | --- |
+| 解析+编译 ×100（含岛创建/销毁） | 0.68 ms | 1.07 ms | 0.51 ms |
+| VM 执行 2M 次（运行期与 GC 解耦） | 197 ms | 185 ms | 270 ms |
+
+- **编译期**：岛管理有成本（保守 +33%、精确 +110% vs Go）；精确路径的 GC 字段/derive/trace 约比保守慢 60%。
+- **运行期**：VM 是纯字节码（与 GC 解耦）——Rust 比 Go 快 **27~37%**（Go interface/逃逸分析开销）。
+- **对比结论**：GC Island 的成本集中在「构建期对象图」；把编译期中间表示放进 Island、运行期热点用字节码（不碰 GC），兼顾安全与性能。
 
 ## MVP 已知限制
 

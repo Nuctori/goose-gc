@@ -14,6 +14,11 @@ pub struct ScopeGuard<'a> {
 }
 
 impl<'a> ScopeGuard<'a> {
+    /// 本 scope 所属 Nest（guard 借用的 &'a Nest）。
+    pub fn nest(&self) -> &'a Nest {
+        self.nest
+    }
+
     pub(crate) fn new(nest: &'a Nest) -> Self {
         ScopeGuard {
             nest,

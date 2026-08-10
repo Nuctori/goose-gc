@@ -3,12 +3,14 @@
 use std::marker::PhantomData;
 
 /// 跨边界引用。**弱引用**：不保活对象，`collect()` 后可能失效（`with` 返回 `None`）。
+/// `T` 仅为类型标记（防错用）：`PhantomData<fn(T)>`（逆变）不传播 `T` 的生命周期——
+/// Handle 是值（nest_id+addr+generation），与 scope 生命周期无关。
 #[derive(Clone, Copy)]
 pub struct Handle<T> {
     pub(crate) nest_id: u64,
     pub(crate) addr: usize,
     pub(crate) generation: u64,
-    pub(crate) _marker: PhantomData<T>,
+    pub(crate) _marker: PhantomData<fn(T)>,
 }
 
 impl<T> Handle<T> {

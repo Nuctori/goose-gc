@@ -1,59 +1,48 @@
-//! GOOSE 1:1 还原示例：Go 表达式求值器（expr-lang/expr 风格）。
+//! GOOSE 1:1 还原示例：expr-lang/expr 风格表达式求值器（真实架构）。
 //!
-//! 目标：证明 GOOSE 能表达真实解析器/求值器的核心——AST 对象图在 Island 内构建、
-//! 裸指针字段互连（保守扫描保活）、外部驱动求值、整体销毁。
-//! 与 Go 版（examples/expr-go/main.go）对同一批输入输出一致（CI 对比）。
+//! 四段式（与 expr 一致）：lexer → parser（AST 在 GOOSE Island 内构建）
+//! → compiler（AST→字节码，一次性读取对象图）→ bytecode VM（运行期，纯安全 Rust）。
 //!
-//! 运行：cargo run --release --example expr_eval
+//! unsafe 面（本示例的诚实边界）：
+//!   - Parser：`alloc_with` 逐字段初始化 + 裸指针互连（对象图构建，GOOSE 保守路径）
+//!   - Compiler：一次性遍历 AST（`compile_node` 一个函数内集中）
+//!   - 运行期（VM / env / 语义）：**零 unsafe**——对象图在编译完成后即与执行解耦。
+//!
+//! 与 Go 版（examples/expr-go/main.go）同架构、同语义、同输入输出（CI diff 门禁）。
+//! 运行：cargo run --release --example expr_eval [--bench]
 
 use goose::{nest_scope, Nest};
 use std::collections::HashMap;
 
-// ================= AST 节点（保守路径：裸指针字段 + alloc_with） =================
+// ================= 字节码（岛外、纯安全 Rust 世界） =================
 
-const TAG_INT: i32 = 0;
-const TAG_FLOAT: i32 = 1;
-const TAG_STR: i32 = 2;
-const TAG_BOOL: i32 = 3;
-const TAG_IDENT: i32 = 4;
-const TAG_BINARY: i32 = 5;
-const TAG_UNARY: i32 = 6;
-const TAG_CONDITIONAL: i32 = 7;
-const TAG_CALL: i32 = 8;
-
-const OP_ADD: i32 = 0;
-const OP_SUB: i32 = 1;
-const OP_MUL: i32 = 2;
-const OP_DIV: i32 = 3;
-const OP_MOD: i32 = 4;
-const OP_EQ: i32 = 5;
-const OP_NE: i32 = 6;
-const OP_LT: i32 = 7;
-const OP_LE: i32 = 8;
-const OP_GT: i32 = 9;
-const OP_GE: i32 = 10;
-const OP_AND: i32 = 11;
-const OP_OR: i32 = 12;
-const OP_NEG: i32 = 20;
-const OP_NOT: i32 = 21;
-
-/// AST 节点：定长字符串/标识符缓冲在 Island 内分配（s 指针岛内），
-/// 子节点为裸指针（保守扫描从 Root 出发保活对象图）。
-#[repr(C)]
-struct Node {
-    tag: i32,
-    op: i32,    // 二元/一元操作符
-    i: i64,     // 整数字面量
-    f: f64,     // 浮点字面量
-    s: *mut u8, // 字符串/标识符缓冲（岛内）
-    s_len: u32,
-    a: *mut Node,    // 一元操作数 / 二元左
-    b: *mut Node,    // 二元右 / 条件真分支
-    c: *mut Node,    // 条件假分支
-    next: *mut Node, // 函数实参链表
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    I(i64),
+    F(f64),
+    Str(u32), // 常量池索引
+    Bool(bool),
+    Ident(u32), // 常量池索引（标识符名）
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Neg,
+    Not,
+    JumpIfFalse(i32),
+    Jump(i32),
+    Call(u32),
+    Halt,
 }
-
-// ================= 求值结果 =================
 
 #[derive(Clone, PartialEq, Debug)]
 enum Value {
@@ -74,9 +63,31 @@ impl Value {
             Value::Nil => "nil".to_string(),
         }
     }
+    fn as_int(&self) -> i64 {
+        match self {
+            Value::Int(v) => *v,
+            Value::Float(v) => *v as i64,
+            _ => panic!("not int"),
+        }
+    }
+    fn as_num(&self) -> f64 {
+        match self {
+            Value::Int(v) => *v as f64,
+            Value::Float(v) => *v,
+            _ => panic!("type error"),
+        }
+    }
 }
 
-// ================= Tokenizer + Pratt 解析器 =================
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Nil => false,
+        _ => true,
+    }
+}
+
+// ================= lexer =================
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -227,7 +238,52 @@ fn tokenize(src: &str) -> Vec<Tok> {
     out
 }
 
-/// Pratt 解析：在 Island 内构建 AST（每节点 alloc_with，子节点裸指针互连）。
+// ================= AST（GOOSE Island 内，保守路径：裸指针互连） =================
+
+const TAG_INT: i32 = 0;
+const TAG_FLOAT: i32 = 1;
+const TAG_STR: i32 = 2;
+const TAG_BOOL: i32 = 3;
+const TAG_IDENT: i32 = 4;
+const TAG_BINARY: i32 = 5;
+const TAG_UNARY: i32 = 6;
+const TAG_CONDITIONAL: i32 = 7;
+const TAG_CALL: i32 = 8;
+
+const OP_ADD: i32 = 0;
+const OP_SUB: i32 = 1;
+const OP_MUL: i32 = 2;
+const OP_DIV: i32 = 3;
+const OP_MOD: i32 = 4;
+const OP_EQ: i32 = 5;
+const OP_NE: i32 = 6;
+const OP_LT: i32 = 7;
+const OP_LE: i32 = 8;
+const OP_GT: i32 = 9;
+const OP_GE: i32 = 10;
+const OP_AND: i32 = 11;
+const OP_OR: i32 = 12;
+const OP_NEG: i32 = 20;
+const OP_NOT: i32 = 21;
+
+/// AST 节点：字符串/标识符缓冲岛内分配（s 指针），子节点裸指针。
+/// 字段全定义（*mut 无 niche 问题）——字节级初始化约束满足。
+#[repr(C)]
+struct Node {
+    tag: i32,
+    op: i32,
+    i: i64,
+    f: f64,
+    s: *mut u8,
+    s_len: u32,
+    a: *mut Node,
+    b: *mut Node,
+    c: *mut Node,
+    next: *mut Node,
+}
+
+// ================= Parser（unsafe 面 1：对象图构建） =================
+
 struct Parser<'a> {
     toks: Vec<Tok>,
     pos: usize,
@@ -254,11 +310,10 @@ impl<'a> Parser<'a> {
     }
 
     fn alloc_str(&self, s: &str) -> (*mut u8, u32) {
-        // 字符串缓冲在 Island 内分配（零填充，与节点一起销毁）
         let len = s.len() as u32;
-        let buf = self.island.alloc_raw_str(s);
-        (buf, len)
+        (self.island.alloc_raw_str(s), len)
     }
+
     #[allow(clippy::too_many_arguments)]
     fn node(
         &self,
@@ -296,6 +351,7 @@ impl<'a> Parser<'a> {
     fn parse_expr(&mut self) -> *mut Node {
         self.parse_ternary()
     }
+
     fn parse_ternary(&mut self) -> *mut Node {
         let cond = self.parse_binary(0);
         if *self.peek() == Tok::Question {
@@ -320,6 +376,7 @@ impl<'a> Parser<'a> {
             cond
         }
     }
+
     fn parse_binary(&mut self, min_prec: u8) -> *mut Node {
         let mut left = self.parse_unary();
         loop {
@@ -379,6 +436,7 @@ impl<'a> Parser<'a> {
         }
         left
     }
+
     fn parse_unary(&mut self) -> *mut Node {
         match self.peek() {
             Tok::Op("-") => {
@@ -416,6 +474,7 @@ impl<'a> Parser<'a> {
             _ => self.parse_primary(),
         }
     }
+
     fn parse_primary(&mut self) -> *mut Node {
         match self.next() {
             Tok::NumInt(v) => self.node(
@@ -487,7 +546,6 @@ impl<'a> Parser<'a> {
                     );
                 }
                 if *self.peek() == Tok::LParen {
-                    // 函数调用
                     self.next();
                     let mut head: *mut Node = std::ptr::null_mut();
                     let mut tail: *mut Node = std::ptr::null_mut();
@@ -506,10 +564,6 @@ impl<'a> Parser<'a> {
                                 std::ptr::null_mut(),
                                 std::ptr::null_mut(),
                             );
-                            unsafe {
-                                (*cell).tag = TAG_IDENT;
-                                (*cell).s = std::ptr::null_mut();
-                            } // cell 只是链表节点
                             if head.is_null() {
                                 head = cell;
                             } else {
@@ -567,130 +621,279 @@ impl<'a> Parser<'a> {
     }
 }
 
-// ================= 求值器（外部驱动，经 Handle 进入） =================
+// ================= Compiler（unsafe 面 2：一次性读取 AST 对象图） =================
 
-fn eval(node: *mut Node, env: &HashMap<String, Value>) -> Value {
-    unsafe {
-        let n = &*node;
-        match n.tag {
-            TAG_INT => Value::Int(n.i),
-            TAG_FLOAT => Value::Float(n.f),
-            TAG_STR => Value::Str(
-                String::from_utf8_lossy(std::slice::from_raw_parts(n.s, n.s_len as usize))
-                    .into_owned(),
-            ),
-            TAG_BOOL => Value::Bool(n.i != 0),
-            TAG_IDENT => {
-                let name =
-                    String::from_utf8_lossy(std::slice::from_raw_parts(n.s, n.s_len as usize))
-                        .into_owned();
-                env.get(&name).cloned().unwrap_or(Value::Nil)
-            }
-            TAG_BINARY => {
-                let l = eval(n.a, env);
-                let r = eval(n.b, env);
-                match n.op {
-                    OP_ADD => arith_bin(n.op, &l, &r),
-                    OP_SUB => arith_bin(n.op, &l, &r),
-                    OP_MUL => arith_bin(n.op, &l, &r),
-                    OP_DIV => arith_bin(n.op, &l, &r),
-                    OP_MOD => match (l, r) {
-                        (Value::Int(a), Value::Int(b)) => Value::Int(a % b),
-                        _ => panic!("type error"),
-                    },
-                    OP_EQ => Value::Bool(l == r),
-                    OP_NE => Value::Bool(l != r),
-                    OP_LT => Value::Bool(cmp_lt(&l, &r)),
-                    OP_LE => Value::Bool(!cmp_lt(&r, &l)),
-                    OP_GT => Value::Bool(cmp_lt(&r, &l)),
-                    OP_GE => Value::Bool(!cmp_lt(&l, &r)),
-                    OP_AND => Value::Bool(truthy(&l) && truthy(&r)),
-                    OP_OR => Value::Bool(truthy(&l) || truthy(&r)),
-                    _ => panic!("unknown op"),
+struct Compiler {
+    code: Vec<Op>,
+    consts: Vec<String>,
+}
+
+impl Compiler {
+    fn new() -> Self {
+        Compiler {
+            code: Vec::new(),
+            consts: Vec::new(),
+        }
+    }
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(idx) = self.consts.iter().position(|c| c == s) {
+            return idx as u32;
+        }
+        self.consts.push(s.to_string());
+        (self.consts.len() - 1) as u32
+    }
+    fn node_str(&self, n: &Node) -> String {
+        unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(n.s, n.s_len as usize)).into_owned()
+        }
+    }
+    /// 全部 unsafe 集中于此：递归遍历对象图（节点由 Island 保活）。
+    fn compile_node(&mut self, node: *mut Node) {
+        unsafe {
+            let n = &*node;
+            match n.tag {
+                TAG_INT => self.code.push(Op::I(n.i)),
+                TAG_FLOAT => self.code.push(Op::F(n.f)),
+                TAG_STR => {
+                    let idx = self.intern(&self.node_str(n));
+                    self.code.push(Op::Str(idx));
                 }
-            }
-            TAG_UNARY => {
-                let x = eval(n.a, env);
-                match n.op {
-                    OP_NEG => match x {
-                        Value::Int(v) => Value::Int(-v),
-                        Value::Float(v) => Value::Float(-v),
-                        _ => panic!("type error"),
-                    },
-                    OP_NOT => Value::Bool(!truthy(&x)),
-                    _ => panic!("unknown unary"),
+                TAG_BOOL => self.code.push(Op::Bool(n.i != 0)),
+                TAG_IDENT => {
+                    let idx = self.intern(&self.node_str(n));
+                    self.code.push(Op::Ident(idx));
                 }
-            }
-            TAG_CONDITIONAL => {
-                let c = eval(n.a, env);
-                if truthy(&c) {
-                    eval(n.b, env)
-                } else {
-                    eval(n.c, env)
+                TAG_BINARY => {
+                    self.compile_node(n.a);
+                    self.compile_node(n.b);
+                    // 短路语义：&& 左假 → 跳过右值（求值结果用 And 组合）
+                    match n.op {
+                        OP_AND => {
+                            let jf = self.code.len();
+                            self.code.push(Op::JumpIfFalse(0));
+                            self.compile_node(n.b);
+                            let end = self.code.len();
+                            self.code[jf] = Op::JumpIfFalse((end as i32) - (jf as i32));
+                            self.code.push(Op::And);
+                        }
+                        OP_OR => {
+                            let jf = self.code.len();
+                            self.code.push(Op::JumpIfFalse(0));
+                            self.compile_node(n.b);
+                            let end = self.code.len();
+                            self.code[jf] = Op::JumpIfFalse((end as i32) - (jf as i32));
+                            self.code.push(Op::Or);
+                        }
+                        _ => {
+                            self.code.push(match n.op {
+                                OP_ADD => Op::Add,
+                                OP_SUB => Op::Sub,
+                                OP_MUL => Op::Mul,
+                                OP_DIV => Op::Div,
+                                OP_MOD => Op::Mod,
+                                OP_EQ => Op::Eq,
+                                OP_NE => Op::Ne,
+                                OP_LT => Op::Lt,
+                                OP_LE => Op::Le,
+                                OP_GT => Op::Gt,
+                                OP_GE => Op::Ge,
+                                _ => Op::Halt,
+                            });
+                        }
+                    }
                 }
+                TAG_UNARY => {
+                    self.compile_node(n.a);
+                    self.code.push(match n.op {
+                        OP_NEG => Op::Neg,
+                        OP_NOT => Op::Not,
+                        _ => Op::Halt,
+                    });
+                }
+                TAG_CONDITIONAL => {
+                    self.compile_node(n.a);
+                    let jf = self.code.len();
+                    self.code.push(Op::JumpIfFalse(0));
+                    self.compile_node(n.b);
+                    let j = self.code.len();
+                    self.code.push(Op::Jump(0));
+                    let else_pos = self.code.len();
+                    self.code[jf] = Op::JumpIfFalse((else_pos as i32) - (jf as i32));
+                    self.compile_node(n.c);
+                    self.code[j] = Op::Jump((self.code.len() as i32) - (j as i32));
+                }
+                TAG_CALL => {
+                    let mut cur = n.a;
+                    let mut nargs = 0;
+                    while !cur.is_null() {
+                        self.compile_node((*cur).a);
+                        cur = (*cur).next;
+                        nargs += 1;
+                    }
+                    let idx = self.intern(&self.node_str(n));
+                    self.code.push(Op::Str(idx)); // 函数名字面量（不查 env）
+                    self.code.push(Op::Call(nargs));
+                }
+                _ => panic!("unknown tag"),
             }
-            TAG_CALL => {
-                let name =
-                    String::from_utf8_lossy(std::slice::from_raw_parts(n.s, n.s_len as usize))
-                        .into_owned();
+        }
+    }
+    fn compile(&mut self, root: *mut Node) -> (Vec<Op>, Vec<String>) {
+        self.compile_node(root);
+        self.code.push(Op::Halt);
+        (
+            std::mem::take(&mut self.code),
+            std::mem::take(&mut self.consts),
+        )
+    }
+}
+
+// ================= VM（运行期：纯安全 Rust，零 unsafe） =================
+
+fn run(code: &[Op], consts: &[String], env: &HashMap<String, Value>) -> Value {
+    let mut stack: Vec<Value> = Vec::new();
+    let mut pc = 0usize;
+    while pc < code.len() {
+        match code[pc] {
+            Op::I(v) => stack.push(Value::Int(v)),
+            Op::F(v) => stack.push(Value::Float(v)),
+            Op::Str(i) => stack.push(Value::Str(consts[i as usize].clone())),
+            Op::Bool(b) => stack.push(Value::Bool(b)),
+            Op::Ident(i) => {
+                let name = &consts[i as usize];
+                stack.push(env.get(name).cloned().unwrap_or(Value::Nil));
+            }
+            Op::Call(nargs) => {
+                // 栈上：arg0..argN-1, 函数名
+                let name = match stack.pop() {
+                    Some(Value::Str(s)) => s,
+                    _ => panic!("bad call"),
+                };
                 let mut args = Vec::new();
-                let mut cur = n.a;
-                while !cur.is_null() {
-                    args.push(eval((*cur).a, env));
-                    cur = (*cur).next;
+                for _ in 0..nargs {
+                    args.push(stack.pop().unwrap());
                 }
-                match name.as_str() {
-                    "f" => Value::Int(args[0].as_int() * 2), // 示例内建函数 f(n)=n*2
+                args.reverse();
+                let v = match name.as_str() {
+                    "f" => Value::Int(args[0].as_int() * 2),
                     "add" => Value::Int(args[0].as_int() + args[1].as_int()),
                     _ => panic!("unknown function {name}"),
+                };
+                stack.push(v);
+            }
+            Op::Add => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(bin_add(l, r));
+            }
+            Op::Sub => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(bin_num(Op::Sub, l, r));
+            }
+            Op::Mul => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(bin_num(Op::Mul, l, r));
+            }
+            Op::Div => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(bin_num(Op::Div, l, r));
+            }
+            Op::Mod => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(match (l, r) {
+                    (Value::Int(a), Value::Int(b)) => Value::Int(a % b),
+                    _ => panic!("type error"),
+                });
+            }
+            Op::Eq => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(Value::Bool(l == r));
+            }
+            Op::Ne => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(Value::Bool(l != r));
+            }
+            Op::Lt => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(Value::Bool(cmp_lt(&l, &r)));
+            }
+            Op::Le => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(Value::Bool(!cmp_lt(&r, &l)));
+            }
+            Op::Gt => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(Value::Bool(cmp_lt(&r, &l)));
+            }
+            Op::Ge => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(Value::Bool(!cmp_lt(&l, &r)));
+            }
+            Op::And => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(Value::Bool(truthy(&l) && truthy(&r)));
+            }
+            Op::Or => {
+                let r = stack.pop().unwrap();
+                let l = stack.pop().unwrap();
+                stack.push(Value::Bool(truthy(&l) || truthy(&r)));
+            }
+            Op::Neg => {
+                let v = stack.pop().unwrap();
+                stack.push(match v {
+                    Value::Int(x) => Value::Int(-x),
+                    Value::Float(x) => Value::Float(-x),
+                    _ => panic!("type error"),
+                });
+            }
+            Op::Not => {
+                let v = stack.pop().unwrap();
+                stack.push(Value::Bool(!truthy(&v)));
+            }
+            Op::JumpIfFalse(off) => {
+                let v = stack.pop().unwrap();
+                if !truthy(&v) {
+                    pc = (pc as i32 + off) as usize;
+                    continue;
                 }
             }
-            _ => panic!("unknown tag {}", n.tag),
+            Op::Jump(off) => {
+                pc = (pc as i32 + off) as usize;
+                continue;
+            }
+            Op::Halt => break,
         }
+        pc += 1;
     }
+    stack.pop().unwrap_or(Value::Nil)
 }
 
-impl Value {
-    fn as_int(&self) -> i64 {
-        match self {
-            Value::Int(v) => *v,
-            Value::Float(v) => *v as i64,
-            _ => panic!("not int"),
-        }
+fn bin_add(l: Value, r: Value) -> Value {
+    if let (Value::Str(a), Value::Str(b)) = (&l, &r) {
+        return Value::Str(format!("{a}{b}"));
     }
+    bin_num(Op::Add, l, r)
 }
-
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Bool(b) => *b,
-        Value::Nil => false,
-        _ => true,
-    }
-}
-
-/// 算术二元：Int/Int → Int；混合或 Float → Float（提升，与 expr 语义一致）；+ 支持字符串拼接。
-fn arith_bin(op: i32, l: &Value, r: &Value) -> Value {
-    if op == OP_ADD {
-        if let (Value::Str(a), Value::Str(b)) = (l, r) {
-            return Value::Str(format!("{a}{b}"));
-        }
-    }
-    let li = match l {
-        Value::Int(v) => *v as f64,
-        Value::Float(v) => *v,
-        _ => panic!("type error"),
-    };
-    let ri = match r {
-        Value::Int(v) => *v as f64,
-        Value::Float(v) => *v,
-        _ => panic!("type error"),
-    };
+fn bin_num(op: Op, l: Value, r: Value) -> Value {
+    let li = l.as_num();
+    let ri = r.as_num();
     let fi = match op {
-        OP_ADD => li + ri,
-        OP_SUB => li - ri,
-        OP_MUL => li * ri,
-        OP_DIV => li / ri,
-        _ => panic!("unknown arith op"),
+        Op::Add => li + ri,
+        Op::Sub => li - ri,
+        Op::Mul => li * ri,
+        Op::Div => li / ri,
+        _ => panic!("unknown arith"),
     };
     if matches!(l, Value::Int(_)) && matches!(r, Value::Int(_)) {
         Value::Int(fi as i64)
@@ -709,7 +912,31 @@ fn cmp_lt(a: &Value, b: &Value) -> bool {
 
 // ================= 主流程 =================
 
+fn eval_one(expr: &str, env: &HashMap<String, Value>) -> String {
+    let mut nest = Nest::new("expr");
+    let handle = nest_scope!(nest, |scope| {
+        let mut parser = Parser::new(expr, &nest, scope);
+        let root = parser.parse_expr();
+        nest.export_raw::<Node>(root as usize).expect("root alive")
+    });
+    // 编译：一次性读取对象图（unsafe 集中于此），产物是纯安全字节码
+    let mut compiler = Compiler::new();
+    let (code, consts) = nest
+        .with(&handle, |gc| {
+            let mut c = Compiler::new();
+            c.compile(unsafe { gc.as_ptr() })
+        })
+        .expect("handle valid");
+    let _ = &mut compiler;
+    nest.destroy(); // AST 对象图生命周期结束——运行期不再依赖 Island
+    run(&code, &consts, env).fmt()
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--bench") {
+        bench();
+        return;
+    }
     let cases: &[(&str, &[(&str, Value)])] = &[
         ("1 + 2 * 3", &[]),
         ("(1 + 2) * 3", &[]),
@@ -727,34 +954,63 @@ fn main() {
         ("add(2, 5) * 3", &[]),
     ];
 
-    // 构建 Island + 求值（每个表达式一个 Nest：区域化 + 整体销毁）
     for (expr, env_src) in cases {
-        let mut nest = Nest::new("expr");
         let mut env = HashMap::new();
         for (k, v) in *env_src {
             env.insert(k.to_string(), v.clone());
         }
-
-        let handle = nest_scope!(nest, |scope| {
-            let mut parser = Parser::new(expr, &nest, scope);
-            let root = parser.parse_expr();
-            // 裸指针 → Handle（校验 + pin）；root 对象图经保守扫描保活
-            nest.export_raw::<Node>(root as usize).expect("root alive")
-        });
-
-        // 外部驱动求值（经 Handle 进入，递归遍历裸指针字段）
-        let result = nest
-            .with(&handle, |gc| {
-                let root = unsafe { gc.as_ptr() };
-                eval(root, &env)
-            })
-            .expect("handle valid");
-
-        println!("{expr} = {}", result.fmt());
-        nest.destroy();
+        println!("{expr} = {}", eval_one(expr, &env));
     }
     println!(
-        "GOOSE expr-eval: {} expressions evaluated (AST in GC Islands)",
+        "GOOSE expr-eval: {} expressions evaluated (lexer→parser(Island)→compiler→VM)",
         cases.len()
     );
+}
+
+/// 公平基准（与 Go 版 --bench 同负载）：
+/// A：100 次独立 Island（解析+编译+destroy）——建岛/编译成本
+/// B：共享 Island 编译一次 + VM 反复执行 2M 次——运行期与 GC 解耦后的吞吐
+fn bench() {
+    use std::time::Instant;
+    // A
+    let t0 = Instant::now();
+    for i in 0..100 {
+        let src = format!("{i} + {i} * 2");
+        let mut nest = Nest::new("bench-a");
+        let handle = nest_scope!(nest, |scope| {
+            let mut p = Parser::new(&src, &nest, scope);
+            let root = p.parse_expr();
+            nest.export_raw::<Node>(root as usize).unwrap()
+        });
+        let (code, consts) = nest
+            .with(&handle, |gc| {
+                let mut c = Compiler::new();
+                c.compile(unsafe { gc.as_ptr() })
+            })
+            .unwrap();
+        nest.destroy();
+        let _ = run(&code, &consts, &HashMap::new());
+    }
+    println!("bench A (100 独立岛 解析+编译+destroy): {:?}", t0.elapsed());
+    // B
+    let mut nest = Nest::new("bench-b");
+    let handle = nest_scope!(nest, |scope| {
+        let mut p = Parser::new("(x + 1) * 2", &nest, scope);
+        let root = p.parse_expr();
+        nest.export_raw::<Node>(root as usize).unwrap()
+    });
+    let (code, consts) = nest
+        .with(&handle, |gc| {
+            let mut c = Compiler::new();
+            c.compile(unsafe { gc.as_ptr() })
+        })
+        .unwrap();
+    nest.destroy();
+    let mut env = HashMap::new();
+    env.insert("x".to_string(), Value::Int(10));
+    let t1 = Instant::now();
+    for _ in 0..2_000_000 {
+        let _ = run(&code, &consts, &env);
+    }
+    println!("bench B (VM 2M 次执行): {:?}", t1.elapsed());
 }

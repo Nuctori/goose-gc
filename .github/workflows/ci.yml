@@ -29,15 +29,16 @@ jobs:
       - name: test (release)
         run: cargo test --release
 
-      - name: E2E 示例对比（Rust GOOSE vs Go 1:1 还原）
+      - name: E2E 示例对比（Rust GOOSE ×2 vs Go 1:1 还原）
         run: |
           cargo run --release --example expr_eval | grep -v "expressions evaluated" > /tmp/rust.txt
+          cargo run --release --example expr_eval_traced | grep -v "expressions evaluated" > /tmp/traced.txt
           go run examples/expr-go/main.go | grep -v "expressions evaluated" > /tmp/go.txt
-          if ! diff /tmp/rust.txt /tmp/go.txt; then
-            echo "GOOSE 版与 Go 版输出不一致"
+          if ! diff /tmp/rust.txt /tmp/traced.txt || ! diff /tmp/rust.txt /tmp/go.txt; then
+            echo "三端输出不一致"
             exit 1
           fi
-          echo "E2E 对比通过：14 个表达式两端求值结果一致"
+          echo "E2E 对比通过：14 个表达式三端求值结果一致"
 
       - name: Build cdylib
         run: cargo build --release

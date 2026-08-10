@@ -7,8 +7,10 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ---- AST（Go：struct 指针树，运行时 GC 管理）----
@@ -37,20 +39,20 @@ const (
 )
 
 const (
-	opAdd, opSub, opMul, opDiv, opMod = 0, 1, 2, 3, 4
+	opAdd, opSub, opMul, opDiv, opMod  = 0, 1, 2, 3, 4
 	opEq, opNe, opLt, opLe, opGt, opGe = 5, 6, 7, 8, 9, 10
-	opAnd, opOr = 11, 12
-	opNeg, opNot = 20, 21
+	opAnd, opOr                        = 11, 12
+	opNeg, opNot                       = 20, 21
 )
 
 // ---- Value ----
 
 type Value struct {
-	kind  int
-	i     int64
-	f     float64
-	s     string
-	b     bool
+	kind int
+	i    int64
+	f    float64
+	s    string
+	b    bool
 }
 
 const (
@@ -360,93 +362,6 @@ func (p *parser) parsePrimary() *Node {
 	}
 }
 
-// ---- 求值器 ----
-
-func eval(n *Node, env map[string]Value) Value {
-	if n == nil {
-		return Value{kind: kindNil}
-	}
-	switch n.tag {
-	case tagInt:
-		return Value{kind: kindInt, i: n.i}
-	case tagFloat:
-		return Value{kind: kindFloat, f: n.f}
-	case tagStr:
-		return Value{kind: kindStr, s: n.s}
-	case tagBool:
-		return Value{kind: kindBool, b: n.i != 0}
-	case tagIdent:
-		if v, ok := env[n.s]; ok {
-			return v
-		}
-		return Value{kind: kindNil}
-	case tagBin:
-		l, r := eval(n.a, env), eval(n.b, env)
-		switch n.op {
-		case opAdd:
-			return arithBin(opAdd, l, r)
-		case opSub:
-			return arithBin(opSub, l, r)
-		case opMul:
-			return arithBin(opMul, l, r)
-		case opDiv:
-			return arithBin(opDiv, l, r)
-		case opMod:
-			if l.kind == kindInt && r.kind == kindInt {
-				return Value{kind: kindInt, i: l.i % r.i}
-			}
-			panic("type error")
-		case opEq:
-			return Value{kind: kindBool, b: l == r}
-		case opNe:
-			return Value{kind: kindBool, b: !(l == r)}
-		case opLt:
-			return Value{kind: kindBool, b: cmpLt(l, r)}
-		case opLe:
-			return Value{kind: kindBool, b: !cmpLt(r, l)}
-		case opGt:
-			return Value{kind: kindBool, b: cmpLt(r, l)}
-		case opGe:
-			return Value{kind: kindBool, b: !cmpLt(l, r)}
-		case opAnd:
-			return Value{kind: kindBool, b: truthy(l) && truthy(r)}
-		case opOr:
-			return Value{kind: kindBool, b: truthy(l) || truthy(r)}
-		}
-	case tagUn:
-		x := eval(n.a, env)
-		switch n.op {
-		case opNeg:
-			if x.kind == kindInt {
-				return Value{kind: kindInt, i: -x.i}
-			}
-			if x.kind == kindFloat {
-				return Value{kind: kindFloat, f: -x.f}
-			}
-			panic("type error")
-		case opNot:
-			return Value{kind: kindBool, b: !truthy(x)}
-		}
-	case tagCond:
-		if truthy(eval(n.a, env)) {
-			return eval(n.b, env)
-		}
-		return eval(n.c, env)
-	case tagCall:
-		var args []Value
-		for cur := n.a; cur != nil; cur = cur.next {
-			args = append(args, eval(cur.a, env))
-		}
-		switch n.s {
-		case "f":
-			return Value{kind: kindInt, i: args[0].i * 2}
-		case "add":
-			return Value{kind: kindInt, i: args[0].i + args[1].i}
-		}
-		panic("unknown function " + n.s)
-	}
-	panic("unknown node")
-}
 
 func arithBin(op int, l, r Value) Value {
 	if op == opAdd && l.kind == kindStr && r.kind == kindStr {
@@ -506,9 +421,284 @@ func cmpLt(a, b Value) bool {
 	panic("type error")
 }
 
+// ---- Compiler（AST → 字节码）+ VM（同 Rust 版架构）----
+
+type OpKind int
+
+const (
+	vI OpKind = iota
+	vF
+	vStr
+	vBool
+	vIdent
+	vAdd
+	vSub
+	vMul
+	vDiv
+	vMod
+	vEq
+	vNe
+	vLt
+	vLe
+	vGt
+	vGe
+	vAnd
+	vOr
+	vNeg
+	vNot
+	vPop
+	vJf
+	vJmp
+	vCall
+	vHalt
+)
+
+type Op struct {
+	k OpKind
+	i int64
+	f float64
+	u uint32
+}
+
+type Program struct {
+	code   []Op
+	consts []string
+}
+
+func (c *Program) intern(s string) uint32 {
+	for i, cs := range c.consts {
+		if cs == s {
+			return uint32(i)
+		}
+	}
+	c.consts = append(c.consts, s)
+	return uint32(len(c.consts) - 1)
+}
+
+func compile(n *Node, c *Program) {
+	switch n.tag {
+	case tagInt:
+		c.code = append(c.code, Op{k: vI, i: n.i})
+	case tagFloat:
+		c.code = append(c.code, Op{k: vF, f: n.f})
+	case tagStr:
+		c.code = append(c.code, Op{k: vStr, u: c.intern(n.s)})
+	case tagBool:
+		c.code = append(c.code, Op{k: vBool, i: n.i})
+	case tagIdent:
+		c.code = append(c.code, Op{k: vIdent, u: c.intern(n.s)})
+	case tagBin:
+		compile(n.a, c)
+		compile(n.b, c)
+		switch n.op {
+		case opAnd, opOr:
+			jf := len(c.code)
+			c.code = append(c.code, Op{k: vJf})
+			compile(n.b, c)
+			end := len(c.code)
+			c.code[jf] = Op{k: vJf, u: uint32(end - jf)}
+			if n.op == opAnd {
+				c.code = append(c.code, Op{k: vAnd})
+			} else {
+				c.code = append(c.code, Op{k: vOr})
+			}
+		default:
+			k := vHalt
+			switch n.op {
+			case opAdd:
+				k = vAdd
+			case opSub:
+				k = vSub
+			case opMul:
+				k = vMul
+			case opDiv:
+				k = vDiv
+			case opMod:
+				k = vMod
+			case opEq:
+				k = vEq
+			case opNe:
+				k = vNe
+			case opLt:
+				k = vLt
+			case opLe:
+				k = vLe
+			case opGt:
+				k = vGt
+			case opGe:
+				k = vGe
+			}
+			c.code = append(c.code, Op{k: k})
+		}
+	case tagUn:
+		compile(n.a, c)
+		if n.op == opNeg {
+			c.code = append(c.code, Op{k: vNeg})
+		} else {
+			c.code = append(c.code, Op{k: vNot})
+		}
+	case tagCond:
+		compile(n.a, c)
+		jf := len(c.code)
+		c.code = append(c.code, Op{k: vJf})
+		compile(n.b, c)
+		j := len(c.code)
+		c.code = append(c.code, Op{k: vJmp})
+		elsePos := len(c.code)
+		c.code[jf] = Op{k: vJf, u: uint32(elsePos - jf)}
+		compile(n.c, c)
+		c.code[j] = Op{k: vJmp, u: uint32(len(c.code) - j)}
+	case tagCall:
+		nargs := 0
+		for cur := n.a; cur != nil; cur = cur.next {
+			compile(cur.a, c)
+			nargs++
+		}
+		c.code = append(c.code, Op{k: vStr, u: c.intern(n.s)})
+		c.code = append(c.code, Op{k: vCall, u: uint32(nargs)})
+	}
+}
+
+func compileAll(root *Node) *Program {
+	c := &Program{}
+	compile(root, c)
+	c.code = append(c.code, Op{k: vHalt})
+	return c
+}
+
+func run(p *Program, env map[string]Value) Value {
+	var stack []Value
+	pc := 0
+	for pc < len(p.code) {
+		op := p.code[pc]
+		switch op.k {
+		case vI:
+			stack = append(stack, Value{kind: kindInt, i: op.i})
+		case vF:
+			stack = append(stack, Value{kind: kindFloat, f: op.f})
+		case vStr:
+			stack = append(stack, Value{kind: kindStr, s: p.consts[op.u]})
+		case vBool:
+			stack = append(stack, Value{kind: kindBool, b: op.i != 0})
+		case vIdent:
+			if v, ok := env[p.consts[op.u]]; ok {
+				stack = append(stack, v)
+			} else {
+				stack = append(stack, Value{kind: kindNil})
+			}
+		case vCall:
+			name := stack[len(stack)-1].s
+			stack = stack[:len(stack)-1]
+			args := make([]Value, op.u)
+			for i := op.u; i > 0; i-- {
+				args[i-1] = stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+			}
+			var v Value
+			switch name {
+			case "f":
+				v = Value{kind: kindInt, i: args[0].i * 2}
+			case "add":
+				v = Value{kind: kindInt, i: args[0].i + args[1].i}
+			}
+			stack = append(stack, v)
+		case vAdd:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, arithBin(opAdd, l, r))
+		case vSub:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, arithBin(opSub, l, r))
+		case vMul:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, arithBin(opMul, l, r))
+		case vDiv:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, arithBin(opDiv, l, r))
+		case vMod:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			if l.kind == kindInt && r.kind == kindInt {
+				stack = append(stack, Value{kind: kindInt, i: l.i % r.i})
+			}
+		case vEq:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, Value{kind: kindBool, b: l == r})
+		case vNe:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, Value{kind: kindBool, b: !(l == r)})
+		case vLt:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, Value{kind: kindBool, b: cmpLt(l, r)})
+		case vLe:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, Value{kind: kindBool, b: !cmpLt(r, l)})
+		case vGt:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, Value{kind: kindBool, b: cmpLt(r, l)})
+		case vGe:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, Value{kind: kindBool, b: !cmpLt(l, r)})
+		case vAnd:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, Value{kind: kindBool, b: truthy(l) && truthy(r)})
+		case vOr:
+			r, l := stack[len(stack)-1], stack[len(stack)-2]
+			stack = stack[:len(stack)-2]
+			stack = append(stack, Value{kind: kindBool, b: truthy(l) || truthy(r)})
+		case vNeg:
+			v := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if v.kind == kindInt {
+				stack = append(stack, Value{kind: kindInt, i: -v.i})
+			} else {
+				stack = append(stack, Value{kind: kindFloat, f: -v.f})
+			}
+		case vNot:
+			v := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			stack = append(stack, Value{kind: kindBool, b: !truthy(v)})
+		case vPop:
+			stack = stack[:len(stack)-1]
+		case vJf:
+			v := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if !truthy(v) {
+				pc += int(op.u)
+				continue
+			}
+		case vJmp:
+			pc += int(op.u)
+			continue
+		case vHalt:
+			goto done
+		}
+		pc++
+	}
+done:
+	if len(stack) == 0 {
+		return Value{kind: kindNil}
+	}
+	return stack[len(stack)-1]
+}
+
 // ---- 主流程（输出格式与 Rust 版一致，CI diff 对比）----
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--bench" {
+		bench()
+		return
+	}
 	cases := []struct {
 		expr string
 		env  map[string]Value
@@ -531,7 +721,31 @@ func main() {
 	for _, c := range cases {
 		p := &parser{toks: tokenize(c.expr)}
 		root := p.parseExpr()
-		fmt.Printf("%s = %s\n", c.expr, eval(root, c.env).fmt())
+		prog := compileAll(root)
+		fmt.Printf("%s = %s\n", c.expr, run(prog, c.env).fmt())
 	}
 	fmt.Printf("Go expr-eval: %d expressions evaluated (AST managed by runtime GC)\n", len(cases))
+}
+
+// 基准（与 Rust 版 --bench 同负载）：A=100 次解析+编译+执行；B=VM 2M 次
+func bench() {
+	t0 := time.Now()
+	for i := 0; i < 100; i++ {
+		src := fmt.Sprintf("%d + %d * 2", i, i)
+		p := &parser{toks: tokenize(src)}
+		root := p.parseExpr()
+		prog := compileAll(root)
+		_ = run(prog, nil)
+	}
+	fmt.Printf("bench A (100 次 解析+编译+执行): %v\n", time.Since(t0))
+
+	p := &parser{toks: tokenize("(x + 1) * 2")}
+	root := p.parseExpr()
+	prog := compileAll(root)
+	env := map[string]Value{"x": {kind: kindInt, i: 10}}
+	t1 := time.Now()
+	for i := 0; i < 2000000; i++ {
+		_ = run(prog, env)
+	}
+	fmt.Printf("bench B (VM 2M 次执行): %v\n", time.Since(t1))
 }
