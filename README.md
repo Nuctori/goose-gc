@@ -95,6 +95,29 @@ nest.destroy();                // 幂等；忘记调用由 Drop 兜底
 - 分配用 `alloc_with` 逐字段写全（或 POD 类型用 `alloc`）
 - Miri 验证用 **Tree Borrows**（`MIRIFLAGS=-Zmiri-tree-borrows`）：Stacked Borrows 对 raw 指针穿越 `&mut` 的实验规则过严（Root 句柄场景误报）
 
+## 分代 GC（P4，已实现——参考 Lua 5.4/5.5）
+
+STW 二色 mark-sweep 之上叠加**年龄分代**（Lua 5.5 语义适配保守扫描）：
+
+| 机制 | 实现 |
+| --- | --- |
+| 年龄 | Header.age（0=young0, 1=young1, 2=old）；分配入年轻代 |
+| minor 收集 | `collect_minor()`：只标记 young + 记录集（dirty old），只 sweep young；存活晋升（young0→young1→old） |
+| major 收集 | `collect()` 全量；存活者 age 重置 young1（下轮 minor 可展开全部，防漏标） |
+| 记录集（写屏障的保守等价物） | `with_mut` 出口把 old 对象记入 dirty 集——old→young 引用由 minor 展开 dirty 对象保活（Lua 的 `luaC_barrier` 角色） |
+| 持续 pin | `Nest::pin(&Handle)` → PinGuard（引用计数；对应 C 侧 root_register，Rust 侧长生命周期引用） |
+
+**不变量**（保证无漏标）：old→young 引用只可能来自 `with_mut` 写（→ dirty 集）；
+C 侧裸写 old 对象字段在分代模式下需自行保证（或只用 `collect()` major）——Rust 侧 `with_mut` 是唯一可拦写入口。
+
+```rust
+// 长命堆工作流：每帧回收年轻代 + 周期全量
+nest.collect_minor(); // 每帧
+nest.collect();       // 每 N 帧（major）
+```
+
+**基准**（50K 大对象 old 骨架 + 200×10K young churn）：major 全量 9.5s vs 分代 5.2s = **1.85×**。
+
 ## 混合精确路径（P2，已实现）
 
 可选 opt-in：`#[derive(Trace)]` + `alloc_traced`——mark 对 `T: Trace` 走**精确字段遍历**（替代保守逐字扫描），

@@ -62,6 +62,9 @@ impl<'scope, T> GC<'scope, T> {
             f(unsafe { self.ptr.as_ptr().as_mut().unwrap() })
         }));
         self.nest.end_borrow(self.id, true);
+        // P4：with_mut 出口记录 old 对象到 dirty 集（无法判断是否真写了字段——
+        // 保守记录；young 对象无需记——minor 总是展开 young）。
+        self.nest.mark_dirty(self.id, self.addr);
         match r {
             Ok(v) => v,
             Err(p) => std::panic::resume_unwind(p),

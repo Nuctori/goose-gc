@@ -18,7 +18,7 @@ pub type TraceFn = unsafe fn(*mut u8, &mut crate::trace::GcVisitor<'_>);
 
 /// 对象头（`#[repr(C)]`，64 位目标；32 位目标由常量偏移处理，P1）。
 ///
-/// 布局：magic(8) | drop_fn Option<DropKind>(16，无 niche) | size(4) | mark(1) | type_tag(4) | generation(8) | trace_fn(8) = 56B
+/// 布局：magic(8) | drop_fn Option<DropKind>(16，无 niche) | size(4) | mark(1) | age(1) | type_tag(4) | generation(8) | trace_fn(8) = 64B
 /// 所有代码经 `Header::SIZE` 常量访问，不硬编码字节数。
 #[repr(C)]
 pub struct Header {
@@ -26,6 +26,8 @@ pub struct Header {
     pub drop_fn: Option<DropKind>,
     pub size: u32,
     pub mark: u8,
+    /// 分代年龄（P4）：0=young0（新分配）、1=young1（存活过一轮 minor）、2=old。
+    pub age: u8,
     pub type_tag: u32,
     pub generation: u64,
     pub trace_fn: Option<TraceFn>,
@@ -34,12 +36,18 @@ pub struct Header {
 impl Header {
     pub const SIZE: usize = std::mem::size_of::<Header>();
 
+    /// 分代常量（与 PDR/测试一致）。
+    pub const AGE_YOUNG0: u8 = 0;
+    pub const AGE_YOUNG1: u8 = 1;
+    pub const AGE_OLD: u8 = 2;
+
     pub fn new(size: usize) -> Self {
         Header {
             magic: MAGIC,
             drop_fn: None,
             size: size as u32,
             mark: 0,
+            age: Header::AGE_YOUNG0,
             type_tag: 0,
             generation: 0,
             trace_fn: None,

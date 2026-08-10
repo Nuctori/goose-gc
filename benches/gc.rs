@@ -71,6 +71,84 @@ fn bench_churn(rounds: usize, per_round: usize) -> f64 {
     median_of(samples)
 }
 
+/// P4 分代：50K 大对象（1KB payload）old 骨架 + 每轮 10K young churn。
+/// 对比 major 全量 vs 分代（每轮 minor + 每 10 轮 major）的加速比。
+#[repr(C)]
+struct GenNode {
+    val: u64,
+    next: *mut GenNode,
+    data: [u8; 1024],
+}
+
+fn alloc_gen_node(s: &goose::ScopeGuard<'_>, val: u64) -> *mut GenNode {
+    let gc = s.alloc_with(|slot: &mut std::mem::MaybeUninit<GenNode>| {
+        let p = slot.as_mut_ptr();
+        unsafe {
+            (*p).val = val;
+            (*p).next = std::ptr::null_mut();
+            (*p).data = [0u8; 1024];
+        }
+    });
+    unsafe { gc.as_ptr() }
+}
+
+/// 返回 (major_ms, generational_ms, speedup)。
+fn bench_generational(old_count: usize, rounds: usize, per_round: usize) -> (f64, f64, f64) {
+    // major 模式
+    let t0 = Instant::now();
+    {
+        let mut nest = Nest::with_capacity("gen_major", 256 * 1024 * 1024);
+        let mut pins = Vec::new();
+        for _ in 0..old_count {
+            let h = nest_scope!(nest, |s| {
+                let n = alloc_gen_node(s, 1);
+                nest.export_raw::<GenNode>(n as usize).unwrap()
+            });
+            pins.push(nest.pin(&h));
+        }
+        for i in 0..rounds {
+            nest_scope!(nest, |s| {
+                for j in 0..per_round {
+                    let _ = alloc_gen_node(s, i as u64 * per_round as u64 + j as u64);
+                }
+            });
+            nest.collect();
+        }
+        drop(pins);
+        nest.destroy();
+    }
+    let major_ms = t0.elapsed().as_secs_f64() * 1e3;
+
+    // 分代模式
+    let t1 = Instant::now();
+    {
+        let mut nest = Nest::with_capacity("gen_minor", 256 * 1024 * 1024);
+        let mut pins = Vec::new();
+        for _ in 0..old_count {
+            let h = nest_scope!(nest, |s| {
+                let n = alloc_gen_node(s, 1);
+                nest.export_raw::<GenNode>(n as usize).unwrap()
+            });
+            pins.push(nest.pin(&h));
+        }
+        for i in 0..rounds {
+            nest_scope!(nest, |s| {
+                for j in 0..per_round {
+                    let _ = alloc_gen_node(s, i as u64 * per_round as u64 + j as u64);
+                }
+            });
+            nest.collect_minor();
+            if i % 10 == 9 {
+                nest.collect(); // 周期 major
+            }
+        }
+        drop(pins);
+        nest.destroy();
+    }
+    let gen_ms = t1.elapsed().as_secs_f64() * 1e3;
+    (major_ms, gen_ms, major_ms / gen_ms)
+}
+
 fn main() {
     const N: usize = 100_000;
     const OBJS: usize = 50_000;
@@ -81,4 +159,8 @@ fn main() {
         bench_collect_pause(OBJS)
     );
     println!("churn（10×{N}）: {:.0} obj/s", bench_churn(10, N));
+    let (maj, gen, sp) = bench_generational(50_000, 200, 10_000);
+    println!(
+        "P4 分代（50K 大对象骨架 + 200×10K churn）: major {maj:.0} ms vs 分代 {gen:.0} ms = {sp:.2}×"
+    );
 }

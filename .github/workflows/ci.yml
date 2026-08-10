@@ -66,7 +66,7 @@ jobs:
       - name: Miri（Tree Borrows）
         run: |
           MIRIFLAGS="-Zmiri-tree-borrows" cargo +nightly miri test --lib \
-            --test basic --test c_api --test p1 --test p3 --test smoke --test steps -- \
+            --test basic --test c_api --test p1 --test p3 --test p4_generational --test smoke --test steps -- \
             --skip leak_report_counts_traced_edges
 
   windows:

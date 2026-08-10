@@ -61,6 +61,10 @@ pub(crate) struct NestInner {
     pub pins: HashMap<u64, usize>,
     /// 对象级借用标志（HR-1/HD-2）：id → 活跃借用（0=无，1=读，2=写独占）。
     pub borrows: HashMap<u64, u8>,
+    /// 分代记录集（P4）：被写过（with_mut 出口）的 old 对象 id——
+    /// minor 收集时展开这些对象找 young 引用（Lua 5.4 写屏障的保守等价物：
+    /// Rust 侧 with_mut 是唯一可拦的写入口；C 侧裸写约束见 PDR）。
+    pub dirty: HashSet<u64>,
     /// 上次 collect 的 mark 统计（误标观测，leak_report）。
     pub last_stats: crate::scan::MarkStats,
     pub next_id: u64,
@@ -104,6 +108,7 @@ impl Nest {
                 roots: HashSet::new(),
                 pins: HashMap::new(),
                 borrows: HashMap::new(),
+                dirty: HashSet::new(),
                 last_stats: crate::scan::MarkStats::default(),
                 next_id: 1, // id 从 1 开始：0 保留为 C 侧失败哨兵
                 destroyed: false,
@@ -164,6 +169,53 @@ impl Nest {
             generation: gen,
             _marker: std::marker::PhantomData,
         })
+    }
+
+    /// P4：with_mut 出口把 old 对象记入 dirty 记录集（minor 展开找 young 引用）。
+    /// young 对象无需记录（minor 总是展开 young）；无分代使用时不产生开销。
+    pub(crate) fn mark_dirty(&self, id: u64, addr: usize) {
+        let mut b = self.inner.borrow_mut();
+        if !b.dirty.contains(&id) {
+            let hdr = unsafe { &*header_of(addr as *const u8) };
+            if hdr.age >= crate::header::Header::AGE_OLD {
+                b.dirty.insert(id);
+            }
+        }
+    }
+
+    /// P4：持续 pin（对应 C 侧 `gn_root_register`/import）。Handle 是弱引用，
+    /// pin 使对象进入 pins 集（引用计数），跨 collect 存活。返回守卫，drop 时解除。
+    ///
+    /// 用途：Rust 侧长生命周期引用（old 骨架、跨请求缓存）。
+    pub fn pin<T>(&self, h: &Handle<T>) -> PinGuard<T> {
+        let (id, _gen) = self
+            .resolve_addr(h.addr)
+            .expect("GOOSE: pin 目标必须是存活对象");
+        *self.inner.borrow_mut().pins.entry(id).or_insert(0) += 1; // 引用计数 +1（HR-2）
+        PinGuard {
+            nest: self as *const Nest,
+            id,
+            addr: h.addr,
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    /// P4：对象分代年龄内省（测试/诊断）。`None` = 地址无存活对象。
+    pub fn object_age(&self, addr: usize) -> Option<u8> {
+        let b = self.inner.borrow();
+        if !b.addr_index.contains_key(&addr) {
+            return None;
+        }
+        let hdr = unsafe { &*header_of(addr as *const u8) };
+        hdr.is_valid().then_some(hdr.age)
+    }
+
+    /// P4：分代 minor 收集——只回收不可达 young（age < old），old 不动。
+    /// old→young 引用经记录集（with_mut 出口）保活。
+    /// 无 young 时等效 no-op。长命堆工作流：每帧 `collect_minor()` + 周期 `collect()`（major）。
+    pub fn collect_minor(&self) {
+        let mut inner = self.inner.borrow_mut();
+        crate::scan::collect_minor(&mut inner);
     }
 
     /// Nest 是否存活（未 destroy）。C 侧 destroy 后操作守卫（MD-2）。
@@ -617,5 +669,40 @@ impl Drop for Root {
                 n.unpin_id(self.id);
             }
         }
+    }
+}
+
+/// P4：持续 pin 守卫（`Nest::pin` 返回）。drop 时解除 pin（引用计数 -1，归零删除）。
+/// 持有 raw 指针而非 `&'a Nest`——允许 pin 与 `collect(&mut self)` 共存
+/// （分代工作流：old 骨架 pin + 每帧 collect_minor）。drop 时以 is_alive 防御（同 Root）。
+pub struct PinGuard<T> {
+    nest: *const Nest,
+    id: u64,
+    addr: usize,
+    _marker: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> Drop for PinGuard<T> {
+    fn drop(&mut self) {
+        if self.nest.is_null() {
+            return;
+        }
+        let n = unsafe { &*self.nest };
+        if n.is_alive() {
+            let mut b = n.inner.borrow_mut();
+            if let Some(cnt) = b.pins.get_mut(&self.id) {
+                *cnt -= 1;
+                if *cnt == 0 {
+                    b.pins.remove(&self.id);
+                }
+            }
+        }
+    }
+}
+
+impl<T> PinGuard<T> {
+    /// 被 pin 对象的 payload 地址（诊断/测试）。
+    pub fn addr(&self) -> usize {
+        self.addr
     }
 }

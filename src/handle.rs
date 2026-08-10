@@ -14,6 +14,16 @@ pub struct Handle<T> {
 }
 
 impl<T> Handle<T> {
+    /// 被引用对象的 payload 地址（诊断/测试/export_raw 反向用）。
+    pub fn addr(&self) -> usize {
+        self.addr
+    }
+
+    /// 对象驻留代数（地址复用后递增；弱引用校验用）。
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// 以不透明形式传给 C FFI（`gn_handle_t`）。
     pub fn raw(&self) -> u64 {
         // 压缩：高 32 位 generation，低 32 位为 addr 低 32 位（MVP 诊断用途，P1 定案二进制格式）。
