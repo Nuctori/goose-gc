@@ -191,6 +191,22 @@ go run examples/expr-go/main.go [--bench]                   # Go 原版语义
 - **运行期**：VM 是纯字节码（与 GC 解耦）——Rust 比 Go 快 **27~37%**（Go interface/逃逸分析开销）。
 - **对比结论**：GC Island 的成本集中在「构建期对象图」；把编译期中间表示放进 Island、运行期热点用字节码（不碰 GC），兼顾安全与性能。
 
+## 验证矩阵（生产就绪）
+
+| 层 | 手段 | 状态 |
+| --- | --- | --- |
+| 单元/集成 | 54 测试（lib/basic/c_api/fuzz/p1/p2/p3/p4/production/smoke/steps/stress/doc） | ✅ 全绿 |
+| 语义 1:1 | E2E 三端（保守/精确/Go）14 表达式 diff 门禁 | ✅ CI |
+| **生产形态** | `tests/production.rs`：请求循环无残留 / 共享分代 / old→young 记录集 / 长跑稳定 / Handle 失效 | ✅ CI |
+| **E2E 服务模拟** | `--serve`：10000 请求/每请求独立 Nest（97370 req/s） | ✅ CI |
+| 严格验证 | Miri(Tree Borrows) 零 UB 零泄漏（basic/c_api/p1/p3/p4/smoke/steps + p2 部分） | ✅ CI |
+| **Fuzz** | `fuzz/`（libFuzzer）：ffi_seq（随机 API 序列）+ expr_parse（任意输入） | ✅ CI 冒烟 2000 runs |
+| **32-bit** | i686 check（ubuntu gnu + windows msvc，含 tests） | ✅ CI |
+| 基准 | alloc 3.4M/s · collect STW 7ms/50K · churn 3.2M/s · **分代 1.85×** | ✅ |
+| 三平台 | ubuntu（test/clippy/C/E2E/生产/fuzz）+ Miri + windows（test/cdylib/C/32-bit） | ✅ 全绿 |
+
+**已知限制**（诚实边界）：traced 路径 Miri(TB) 对 `with_mut`+重建 `&` 误报（实机正确，p2 该测试 CI skip）；分代模式下 C 侧裸写 old 对象字段需自行保证（Rust 侧 `with_mut` 是唯一可拦写入口）。
+
 ## MVP 已知限制
 
 - 同一 Nest 不支持 scope 内 collect（编译期拦截，HR-2 设计使然）
