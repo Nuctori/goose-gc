@@ -72,11 +72,7 @@ fn h_stale_handle_maps_none() {
     });
     nest.collect(); // 全部不可达 → 回收（Handle 失效）
     let hd: H<Node> = nest.delegate(&h);
-    assert_eq!(
-        hd.map(node_val),
-        None,
-        "失效 Handle 的 H 应 map None"
-    );
+    assert_eq!(hd.map(node_val), None, "失效 Handle 的 H 应 map None");
     nest.destroy();
 }
 
