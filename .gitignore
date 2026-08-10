@@ -5,3 +5,6 @@ ctest/goose.dll
 *.pdb
 .pi/
 .pi-subagents/
+
+# cargo-fuzz 独立 workspace 的 target
+fuzz/target/
