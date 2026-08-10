@@ -1,10 +1,10 @@
-//! 模板解析器（精确路径）：段序列 → AST（GC 字段 + children Vec）。
+//! 模板解析器（精确路径）：段序列 → AST（Gc 字段 + children Vec）。
 //! 全部 Django/pongo2 标签。宏定义 export 成 Handle 存宏表（跨 scope 可用）。
 
 use crate::ast::*;
 use crate::expr::ExprParser;
 use crate::lexer::{lex, Seg};
-use goose::{Handle, Nest, GC};
+use goose::{Gc, Handle, Nest};
 use std::collections::HashMap;
 
 pub struct TplParser<'a> {
@@ -47,11 +47,11 @@ impl<'a> TplParser<'a> {
         op: i32,
         s: usize,
         slen: u32,
-        a: Option<GC<'a, Node<'a>>>,
-        b: Option<GC<'a, Node<'a>>>,
-        c: Option<GC<'a, Node<'a>>>,
-        children: Vec<GC<'a, Node<'a>>>,
-    ) -> GC<'a, Node<'a>> {
+        a: Option<Gc<'a, Node<'a>>>,
+        b: Option<Gc<'a, Node<'a>>>,
+        c: Option<Gc<'a, Node<'a>>>,
+        children: Vec<Gc<'a, Node<'a>>>,
+    ) -> Gc<'a, Node<'a>> {
         self.scope.alloc_traced(Node {
             tag,
             op,
@@ -67,8 +67,8 @@ impl<'a> TplParser<'a> {
     }
 
     /// 解析段序列 → 节点链表（children Vec 顺序）。
-    pub fn parse_block(&mut self) -> GC<'a, Node<'a>> {
-        let mut children: Vec<GC<'a, Node<'a>>> = Vec::new();
+    pub fn parse_block(&mut self) -> Gc<'a, Node<'a>> {
+        let mut children: Vec<Gc<'a, Node<'a>>> = Vec::new();
         while let Some(seg) = self.peek().cloned() {
             match seg {
                 Seg::Text(t) => {
@@ -116,7 +116,7 @@ impl<'a> TplParser<'a> {
                             let mut ep = ExprParser::new(&cond_src, self.nest, self.scope);
                             let cond = ep.parse();
                             let body = self.parse_block();
-                            let mut else_body: Option<GC<'a, Node<'a>>> = None;
+                            let mut else_body: Option<Gc<'a, Node<'a>>> = None;
                             loop {
                                 let next_seg = self.peek().cloned();
                                 let w: Vec<String> = match next_seg {
@@ -182,7 +182,7 @@ impl<'a> TplParser<'a> {
                             let mut ep = ExprParser::new(&iter_src, self.nest, self.scope);
                             let iter = ep.parse();
                             let body = self.parse_block();
-                            let mut empty_body: Option<GC<'a, Node<'a>>> = None;
+                            let mut empty_body: Option<Gc<'a, Node<'a>>> = None;
                             if let Some(Seg::Tag(t)) = self.peek() {
                                 if t.starts_with("empty") {
                                     self.next();
@@ -306,7 +306,7 @@ impl<'a> TplParser<'a> {
                         }
                         "with" => {
                             // {% with a=b c=d %}...{% endwith %}（支持 a=b 无空格 / a = b 空格）
-                            let mut pairs: Vec<GC<'a, Node<'a>>> = Vec::new();
+                            let mut pairs: Vec<Gc<'a, Node<'a>>> = Vec::new();
                             let mut i = 1;
                             while i < words.len() {
                                 let var;
@@ -418,7 +418,7 @@ impl<'a> TplParser<'a> {
                             ));
                         }
                         "firstof" => {
-                            let mut cands: Vec<GC<'a, Node<'a>>> = Vec::new();
+                            let mut cands: Vec<Gc<'a, Node<'a>>> = Vec::new();
                             for src in &words[1..] {
                                 let mut ep = ExprParser::new(src, self.nest, self.scope);
                                 cands.push(ep.parse());
@@ -426,7 +426,7 @@ impl<'a> TplParser<'a> {
                             children.push(self.node(T_FIRSTOF, 0, 0, 0, None, None, None, cands));
                         }
                         "cycle" => {
-                            let mut cands: Vec<GC<'a, Node<'a>>> = Vec::new();
+                            let mut cands: Vec<Gc<'a, Node<'a>>> = Vec::new();
                             for src in &words[1..] {
                                 let mut ep = ExprParser::new(src, self.nest, self.scope);
                                 cands.push(ep.parse());
@@ -480,7 +480,7 @@ impl<'a> TplParser<'a> {
                         "macro" => {
                             let name = words[1].split('(').next().unwrap_or(words[1]);
                             let args_str = tag_find_args(&tag);
-                            let mut arg_names: Vec<GC<'a, Node<'a>>> = Vec::new();
+                            let mut arg_names: Vec<Gc<'a, Node<'a>>> = Vec::new();
                             for a in args_str.split(',') {
                                 let a = a.trim().trim_matches(|c| c == '(' || c == ')');
                                 if a.is_empty() {
@@ -561,7 +561,7 @@ impl<'a> TplParser<'a> {
                         _ => {
                             // 宏调用：{% macro_name args %}
                             if self.macros.contains_key(words[0]) {
-                                let mut args: Vec<GC<'a, Node<'a>>> = Vec::new();
+                                let mut args: Vec<Gc<'a, Node<'a>>> = Vec::new();
                                 for src in &words[1..] {
                                     let mut ep = ExprParser::new(src, self.nest, self.scope);
                                     args.push(ep.parse());

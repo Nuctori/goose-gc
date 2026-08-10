@@ -1,4 +1,4 @@
-//! P4：分代 GC（参考 Lua 5.4/5.5——age 分代 + 写记录集 + minor/major）。
+//! P4：分代 Gc（参考 Lua 5.4/5.5——age 分代 + 写记录集 + minor/major）。
 //!
 //! 设计：Header.age（0=young0, 1=young1, 2=old）；minor 只回收 young；
 //! old→young 引用由 with_mut 出口记 dirty（记录集）；存活晋升 old；

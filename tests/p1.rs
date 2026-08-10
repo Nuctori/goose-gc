@@ -169,7 +169,7 @@ fn with_reentrant_two_handles() {
     nest.destroy();
 }
 
-/// HI-B：scope 内直调 alloc 后 drop GC → 对象不永生（GC Drop 注销 root）。
+/// HI-B：scope 内直调 alloc 后 drop Gc → 对象不永生（Gc Drop 注销 root）。
 #[test]
 fn direct_alloc_dropped_gc_collectable() {
     let mut nest = Nest::new("hi-b");

@@ -1,7 +1,7 @@
 /*
  * goose.h — GOOSE C FFI (PDR v0.3, §6.2 + D3)
  *
- * GOOSE: Go-like Operation Over Scope Edges — 保守式、区域化、零侵入 GC Island。
+ * GOOSE: Go-like Operation Over Scope Edges — 保守式、区域化、零侵入 Gc Island。
  *
  * 生命周期契约：
  *  - scope 内 gn_alloc 的对象在 scope 存活期间是 Root，gn_scope_exit 注销

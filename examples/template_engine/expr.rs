@@ -1,8 +1,8 @@
 //! 表达式解析器（精确路径）：Pratt + 过滤器链 + 列表字面量。
-//! 节点为 `GC<'a, Node<'a>>`（alloc_traced 构建）——后续渲染经 `with` 安全遍历。
+//! 节点为 `Gc<'a, Node<'a>>`（alloc_traced 构建）——后续渲染经 `with` 安全遍历。
 
 use crate::ast::*;
-use goose::{Nest, GC};
+use goose::{Gc, Nest};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -199,11 +199,11 @@ impl<'a> ExprParser<'a> {
         f: f64,
         s: usize,
         slen: u32,
-        a: Option<GC<'a, Node<'a>>>,
-        b: Option<GC<'a, Node<'a>>>,
-        c: Option<GC<'a, Node<'a>>>,
-        children: Vec<GC<'a, Node<'a>>>,
-    ) -> GC<'a, Node<'a>> {
+        a: Option<Gc<'a, Node<'a>>>,
+        b: Option<Gc<'a, Node<'a>>>,
+        c: Option<Gc<'a, Node<'a>>>,
+        children: Vec<Gc<'a, Node<'a>>>,
+    ) -> Gc<'a, Node<'a>> {
         self.scope.alloc_traced(Node {
             tag,
             op,
@@ -218,8 +218,8 @@ impl<'a> ExprParser<'a> {
         })
     }
 
-    /// 表达式 → 根节点（GC）。消费全部 token。
-    pub fn parse(&mut self) -> GC<'a, Node<'a>> {
+    /// 表达式 → 根节点（Gc）。消费全部 token。
+    pub fn parse(&mut self) -> Gc<'a, Node<'a>> {
         let mut e = self.parse_or();
         // 过滤器链（最低优先级）
         while *self.peek() == Tok::Pipe {
@@ -242,7 +242,7 @@ impl<'a> ExprParser<'a> {
         e
     }
 
-    fn parse_or(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_or(&mut self) -> Gc<'a, Node<'a>> {
         let mut l = self.parse_and();
         while *self.peek() == Tok::Op("||") {
             self.next();
@@ -262,7 +262,7 @@ impl<'a> ExprParser<'a> {
         }
         l
     }
-    fn parse_and(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_and(&mut self) -> Gc<'a, Node<'a>> {
         let mut l = self.parse_cmp();
         while *self.peek() == Tok::Op("&&") {
             self.next();
@@ -282,7 +282,7 @@ impl<'a> ExprParser<'a> {
         }
         l
     }
-    fn parse_cmp(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_cmp(&mut self) -> Gc<'a, Node<'a>> {
         let mut l = self.parse_add();
         loop {
             let op = match self.peek() {
@@ -300,7 +300,7 @@ impl<'a> ExprParser<'a> {
         }
         l
     }
-    fn parse_add(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_add(&mut self) -> Gc<'a, Node<'a>> {
         let mut l = self.parse_mul();
         loop {
             let op = match self.peek() {
@@ -314,7 +314,7 @@ impl<'a> ExprParser<'a> {
         }
         l
     }
-    fn parse_mul(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_mul(&mut self) -> Gc<'a, Node<'a>> {
         let mut l = self.parse_unary();
         loop {
             let op = match self.peek() {
@@ -329,7 +329,7 @@ impl<'a> ExprParser<'a> {
         }
         l
     }
-    fn parse_unary(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_unary(&mut self) -> Gc<'a, Node<'a>> {
         match self.peek() {
             Tok::Op("-") => {
                 self.next();
@@ -366,7 +366,7 @@ impl<'a> ExprParser<'a> {
             _ => self.parse_postfix(),
         }
     }
-    fn parse_postfix(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_postfix(&mut self) -> Gc<'a, Node<'a>> {
         let mut e = self.parse_primary();
         loop {
             match self.peek() {
@@ -402,7 +402,7 @@ impl<'a> ExprParser<'a> {
         }
         e
     }
-    fn parse_primary(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_primary(&mut self) -> Gc<'a, Node<'a>> {
         match self.next() {
             Tok::Int(v) => self.node(E_INT, 0, v, 0.0, 0, 0, None, None, None, Vec::new()),
             Tok::Float(v) => self.node(E_FLOAT, 0, 0, v, 0, 0, None, None, None, Vec::new()),
@@ -425,7 +425,7 @@ impl<'a> ExprParser<'a> {
                 e
             }
             Tok::LBracket => {
-                let mut elems: Vec<GC<'a, Node<'a>>> = Vec::new();
+                let mut elems: Vec<Gc<'a, Node<'a>>> = Vec::new();
                 if *self.peek() != Tok::RBracket {
                     loop {
                         let e = self.parse_or();

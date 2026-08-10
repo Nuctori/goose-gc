@@ -1,4 +1,4 @@
-//! `Nest`：独立 GC 堆（mmap 专用区域）+ 户籍表 + Root Set（PDR §5.1/§5.5）。
+//! `Nest`：独立 Gc 堆（mmap 专用区域）+ 户籍表 + Root Set（PDR §5.1/§5.5）。
 //!
 //! P1 落地项：
 //! - mmap 专用堆（`ffi::alloc_pages`），固定容量，超限 panic（堆不可移动）
@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem::MaybeUninit;
 
 use crate::ffi;
-use crate::gc::GC;
+use crate::gc::Gc;
 use crate::handle::Handle;
 use crate::header::{header_of, DropKind, Header, TraceFn};
 use crate::scan;
@@ -53,11 +53,9 @@ pub(crate) struct NestInner {
     pub addr_index: HashMap<usize, u32>,
     /// 稳定 id → objects 索引（MD-1）。
     pub id_index: HashMap<u64, u32>,
-    /// Root Set（scope 内 GC + with() 临时 pin）。
+    /// Root Set（scope 内 Gc 注册；集合语义——Gc::drop 与 guard 批量注销均幂等 remove）。
     pub roots: HashSet<u64>,
-    /// 外部 pin（`gn_root_register` / import / with() 临时 pin），独立于 scope 生命周期。
-    /// 外部 pin（root 登记 / import / with 临时 pin），**引用计数**（HR-2/HI-C：
-    /// 各自 +1、对应 -1，归零才删——with/import/root_register 互不抹除）。
+    /// 外部 pin（root 登记 / import / with 临时 pin），引用计数（HR-2/HI-C）。
     pub pins: HashMap<u64, usize>,
     /// 对象级借用标志（HR-1/HD-2）：id → 活跃借用（0=无，1=读，2=写独占）。
     pub borrows: HashMap<u64, u8>,
@@ -156,7 +154,7 @@ impl Nest {
     ///
     /// 契约（构建期专用）：返回的裸指针指向未注册户籍表的字节块——`collect` 永不回收
     /// （不可被 Handle 管理），`destroy` 才释放；调用方须保证在 Nest 存活期内使用，
-    /// 且不将指针用于保活对象（与 `GC::as_ptr` 同约束）。示例（模板引擎）用它存字符串字面量。
+    /// 且不将指针用于保活对象（与 `Gc::as_ptr` 同约束）。示例（模板引擎）用它存字符串字面量。
     pub fn alloc_raw_str(&self, s: &str) -> *mut u8 {
         let bytes = s.as_bytes();
         let (_obj, payload, _total, _gen) = self.alloc_block(1, bytes.len(), None, None);
@@ -268,7 +266,7 @@ impl Nest {
 
     /// 整值路径（CR-2 记录：`ptr::write` 拷贝源值未初始化 padding。
     /// 推荐用 [`Self::alloc_with`] 逐字段初始化）。
-    pub fn alloc<T>(&self, val: T) -> GC<'_, T> {
+    pub fn alloc<T>(&self, val: T) -> Gc<'_, T> {
         let drop_fn = Self::drop_fn_of::<T>();
         let (obj, payload, total, gen) = self.alloc_block(
             std::mem::align_of::<T>(),
@@ -282,7 +280,7 @@ impl Nest {
 
     /// 逐字段初始化路径（CR-2 修复，推荐）：
     /// 块已零填充（padding 确定，扫描读取合法），闭包内**必须初始化 T 的所有字段**。
-    pub fn alloc_with<T, F>(&self, f: F) -> GC<'_, T>
+    pub fn alloc_with<T, F>(&self, f: F) -> Gc<'_, T>
     where
         F: FnOnce(&mut MaybeUninit<T>),
     {
@@ -300,7 +298,7 @@ impl Nest {
 
     /// 混合精确路径（P2）：分配并注册 trace_fn——mark 对 `T: Trace` 走精确字段遍历。
     /// 整值路径（CR-2：仅适用 POD/全字段初始化类型）。
-    pub fn alloc_traced<T: Trace>(&self, val: T) -> GC<'_, T> {
+    pub fn alloc_traced<T: Trace>(&self, val: T) -> Gc<'_, T> {
         let drop_fn = Self::drop_fn_of::<T>();
         let trace_fn: Option<TraceFn> =
             Some(|p: *mut u8, v: &mut GcVisitor<'_>| unsafe { (&*(p as *const T)).trace(v) });
@@ -451,7 +449,7 @@ impl Nest {
         total: usize,
         gen: u64,
         ptr: *mut T,
-    ) -> GC<'_, T> {
+    ) -> Gc<'_, T> {
         let mut inner = self.inner.borrow_mut();
         let id = inner.next_id;
         inner.next_id += 1;
@@ -470,7 +468,7 @@ impl Nest {
         inner.addr_index.insert(payload, idx);
         inner.id_index.insert(id, idx);
         inner.roots.insert(id);
-        GC::from_parts(self, id, payload, gen, std::ptr::NonNull::new(ptr).unwrap())
+        Gc::from_parts(self, id, payload, gen, std::ptr::NonNull::new(ptr).unwrap())
     }
 
     // ---- 外部驱动 ----
@@ -503,7 +501,7 @@ impl Nest {
     /// 三段式：校验/登记后释放内部借用 → 闭包内可再入其他 with/alloc（HI-A）。
     pub fn with<T, F, R>(&self, handle: &Handle<T>, f: F) -> Option<R>
     where
-        F: FnOnce(&GC<'_, T>) -> R,
+        F: FnOnce(&Gc<'_, T>) -> R,
     {
         let (id, addr, generation) = {
             let mut inner = self.inner.borrow_mut();
@@ -525,7 +523,7 @@ impl Nest {
             (meta.id, meta.addr, handle.generation)
         }; // 借用在此释放（HI-A：闭包内可再入）
 
-        let gc = GC::from_parts(
+        let gc = Gc::from_parts(
             self,
             id,
             addr,
@@ -622,9 +620,9 @@ impl Nest {
         }
     }
 
-    /// 从 GC 移除其 root（`GC::drop` 调用；scope 内直接 alloc 后 drop 的场景，HI-B）。
+    /// 从 Gc 移除其 root（`Gc::drop` 调用；scope 内直接 alloc 后 drop 的场景，HI-B）。
     pub(crate) fn drop_root_id(&self, id: u64) {
-        // try_borrow_mut：对象在 sweep/destroy 期间被 drop_in_place 时（内嵌 GC 字段），
+        // try_borrow_mut：对象在 sweep/destroy 期间被 drop_in_place 时（内嵌 Gc 字段），
         // collect/destroy 正持有 RefMut——对象已不可达，root 移除无意义，安全跳过（HI-B）。
         if let Ok(mut inner) = self.inner.try_borrow_mut() {
             inner.roots.remove(&id);
@@ -638,9 +636,14 @@ impl Nest {
     /// 约束：`r` 存活期间 Nest 必须存活（drop 顺序：先 r 后 nest）。
     /// 违反（先 drop Nest 再 drop Root）→ `Root::drop` 解引用已释放内存 = UB（F-C）。
     /// destroy 后 drop Root 安全（pins 已清，unpin no-op）。
-    pub unsafe fn root<T>(&self, gc: &GC<'_, T>) -> Root {
+    pub unsafe fn root<T>(&self, gc: &Gc<'_, T>) -> PinGuard<()> {
         self.pin_id(gc.id);
-        Root::new(self, gc.id)
+        PinGuard {
+            nest: self as *const Nest,
+            id: gc.id,
+            addr: 0,
+            _marker: std::marker::PhantomData,
+        }
     }
 
     /// 存活对象数（诊断/测试）。
@@ -667,35 +670,8 @@ impl Drop for Nest {
     }
 }
 
-/// 外部 Root guard（H2 Rust 侧）：drop 时自动 unpin。
-/// 持 `*const Nest`（不借用，与 Handle 同级）：允许 Nest 被 `&mut` collect；
-/// 约束：`Root` 存活期间 Nest 必须存活（drop 顺序：先 Root 后 Nest）。
-pub struct Root {
-    nest: *const Nest,
-    id: u64,
-}
-
-impl Root {
-    pub(crate) fn new(nest: &Nest, id: u64) -> Self {
-        Root {
-            nest: nest as *const Nest,
-            id,
-        }
-    }
-}
-
-impl Drop for Root {
-    fn drop(&mut self) {
-        if !self.nest.is_null() {
-            // F-C 防御：Nest 存活时执行 unpin（destroy 后 pins 已清，unpin no-op）；
-            // 若 Nest 结构体已 drop（违反 unsafe 契约）则此处悬垂——由调用方保证顺序。
-            let n = unsafe { &*self.nest };
-            if n.is_alive() {
-                n.unpin_id(self.id);
-            }
-        }
-    }
-}
+/// 兼容别名：外部 Root guard = `PinGuard<()>`（P6 重构：Root/PinGuard 合并）。
+pub type Root = PinGuard<()>;
 
 /// P4：持续 pin 守卫（`Nest::pin` 返回）。drop 时解除 pin（引用计数 -1，归零删除）。
 /// 持有 raw 指针而非 `&'a Nest`——允许 pin 与 `collect(&mut self)` 共存

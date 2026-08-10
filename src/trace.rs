@@ -6,9 +6,9 @@
 
 use crate::header::header_of;
 use crate::nest::NestInner;
-use crate::GC;
+use crate::Gc;
 
-/// 精确 trace 契约：把本对象的所有 GC 引用字段报告给 visitor。
+/// 精确 trace 契约：把本对象的所有 Gc 引用字段报告给 visitor。
 ///
 /// # Safety
 /// 实现必须：只访问 `&self`（不可变），仅通过 `visitor` 报告引用，
@@ -27,9 +27,9 @@ pub struct GcVisitor<'a> {
 }
 
 impl GcVisitor<'_> {
-    /// 报告一个 GC 引用（精确路径的推荐方式）。携带 generation 校验（H-3：
-    /// 陈旧 GC 字段（子对象已 sweep、地址被新对象复用）不误报为新对象）。
-    pub fn visit<T>(&mut self, gc: &GC<'_, T>) {
+    /// 报告一个 Gc 引用（精确路径的推荐方式）。携带 generation 校验（H-3：
+    /// 陈旧 Gc 字段（子对象已 sweep、地址被新对象复用）不误报为新对象）。
+    pub fn visit<T>(&mut self, gc: &Gc<'_, T>) {
         self.push_addr(gc.addr, Some(gc.generation));
     }
 
@@ -51,7 +51,7 @@ impl GcVisitor<'_> {
         if !hdr.is_valid() {
             return;
         }
-        // H-3：精确路径的 generation 校验（GC 字段自带的 gen 与对象头一致才压栈）
+        // H-3：精确路径的 generation 校验（Gc 字段自带的 gen 与对象头一致才压栈）
         if let Some(gen) = generation {
             if hdr.generation != gen {
                 return;
@@ -63,7 +63,7 @@ impl GcVisitor<'_> {
     }
 }
 
-unsafe impl<T> Trace for GC<'_, T> {
+unsafe impl<T> Trace for Gc<'_, T> {
     fn trace(&self, visitor: &mut GcVisitor<'_>) {
         visitor.visit(self);
     }

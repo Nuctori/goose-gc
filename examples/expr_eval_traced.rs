@@ -1,9 +1,9 @@
 //! GOOSE 精确路径示例：expr 风格表达式求值器（**业务代码零 unsafe**）。
 //!
 //! 与 expr_eval.rs（保守路径）同架构、同语义、同输入输出——但 AST 用
-//! `GC<'a, Node<'a>>` 字段 + `#[derive(Trace)]`：
+//! `Gc<'a, Node<'a>>` 字段 + `#[derive(Trace)]`：
 //!   - 构建：`alloc_traced`（无 alloc_with 闭包，无裸指针写入）
-//!   - 遍历：`node.left.with(|l| ...)` 嵌套闭包——**全安全**（GC 自包含 nest 引用）
+//!   - 遍历：`node.left.with(|l| ...)` 嵌套闭包——**全安全**（Gc 自包含 nest 引用）
 //!   - 唯一 unsafe：`alloc_raw_str` 的返回值（岛内字符串缓冲，仅构建期使用）
 //!
 //! 对比结论：精确路径用「类型带生命周期 + derive」换「业务代码零 unsafe」。
@@ -236,7 +236,7 @@ fn tokenize(src: &str) -> Vec<Tok> {
     out
 }
 
-// ================= AST（精确路径：GC 字段 + derive(Trace)，业务零 unsafe） =================
+// ================= AST（精确路径：Gc 字段 + derive(Trace)，业务零 unsafe） =================
 
 const TAG_INT: i32 = 0;
 const TAG_FLOAT: i32 = 1;
@@ -264,7 +264,7 @@ const OP_OR: i32 = 12;
 const OP_NEG: i32 = 20;
 const OP_NOT: i32 = 21;
 
-/// 精确路径节点：子节点是 `Option<GC<'a, Node<'a>>>`（自包含 nest，安全解引用）。
+/// 精确路径节点：子节点是 `Option<Gc<'a, Node<'a>>>`（自包含 nest，安全解引用）。
 /// `s` 指向岛内字符串缓冲（*mut u8——GOOSE 支持 *mut 字段的 trace，visit_raw）。
 #[derive(Trace)]
 struct Node<'a> {
@@ -274,13 +274,13 @@ struct Node<'a> {
     f: f64,
     s: usize,
     s_len: u32,
-    a: Option<GC<'a, Node<'a>>>,
-    b: Option<GC<'a, Node<'a>>>,
-    c: Option<GC<'a, Node<'a>>>,
-    args: Vec<GC<'a, Node<'a>>>,
+    a: Option<Gc<'a, Node<'a>>>,
+    b: Option<Gc<'a, Node<'a>>>,
+    c: Option<Gc<'a, Node<'a>>>,
+    args: Vec<Gc<'a, Node<'a>>>,
 }
 
-use goose::GC;
+use goose::Gc;
 
 // ================= Parser（精确路径：alloc_traced 构建，无裸指针写入） =================
 
@@ -323,11 +323,11 @@ impl<'a> Parser<'a> {
         f: f64,
         s: usize,
         slen: u32,
-        a: Option<GC<'a, Node<'a>>>,
-        b: Option<GC<'a, Node<'a>>>,
-        c: Option<GC<'a, Node<'a>>>,
-        args: Vec<GC<'a, Node<'a>>>,
-    ) -> GC<'a, Node<'a>> {
+        a: Option<Gc<'a, Node<'a>>>,
+        b: Option<Gc<'a, Node<'a>>>,
+        c: Option<Gc<'a, Node<'a>>>,
+        args: Vec<Gc<'a, Node<'a>>>,
+    ) -> Gc<'a, Node<'a>> {
         self.scope.alloc_traced(Node {
             tag,
             op,
@@ -342,11 +342,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_expr(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_expr(&mut self) -> Gc<'a, Node<'a>> {
         self.parse_ternary()
     }
 
-    fn parse_ternary(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_ternary(&mut self) -> Gc<'a, Node<'a>> {
         let cond = self.parse_binary(0);
         if *self.peek() == Tok::Question {
             self.next();
@@ -371,7 +371,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_binary(&mut self, min_prec: u8) -> GC<'a, Node<'a>> {
+    fn parse_binary(&mut self, min_prec: u8) -> Gc<'a, Node<'a>> {
         let mut left = self.parse_unary();
         loop {
             let (prec, op) = match self.peek() {
@@ -431,7 +431,7 @@ impl<'a> Parser<'a> {
         left
     }
 
-    fn parse_unary(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_unary(&mut self) -> Gc<'a, Node<'a>> {
         match self.peek() {
             Tok::Op("-") => {
                 self.next();
@@ -469,7 +469,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_primary(&mut self) -> GC<'a, Node<'a>> {
+    fn parse_primary(&mut self) -> Gc<'a, Node<'a>> {
         match self.next() {
             Tok::NumInt(v) => {
                 self.node(TAG_INT, 0, v, 0.0, 0usize, 0, None, None, None, Vec::new())
@@ -490,7 +490,7 @@ impl<'a> Parser<'a> {
                 }
                 if *self.peek() == Tok::LParen {
                     self.next();
-                    let mut args: Vec<GC<'a, Node<'a>>> = Vec::new();
+                    let mut args: Vec<Gc<'a, Node<'a>>> = Vec::new();
                     if *self.peek() != Tok::RParen {
                         loop {
                             let arg = self.parse_expr();
@@ -564,7 +564,7 @@ impl Compiler {
                 self.code.push(Op::Ident(idx));
             }
             TAG_BINARY => {
-                // 安全遍历：子节点经 GC::with 嵌套闭包
+                // 安全遍历：子节点经 Gc::with 嵌套闭包
                 let a = n.a.as_ref().unwrap();
                 let b = n.b.as_ref().unwrap();
                 a.with(|a| self.node(a));
@@ -802,7 +802,7 @@ fn eval_one(expr: &str, env: &HashMap<String, Value>) -> String {
         root.export()
     });
     let mut compiler = Compiler::new();
-    // 安全遍历：nest.with → GC::with（&Node）→ 嵌套 with——业务代码零 unsafe
+    // 安全遍历：nest.with → Gc::with（&Node）→ 嵌套 with——业务代码零 unsafe
     nest.with(&handle, |gc| {
         gc.with(|root| compiler.node(root));
     })

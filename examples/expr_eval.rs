@@ -1010,7 +1010,7 @@ fn serve() {
 
 /// 公平基准（与 Go 版 --bench 同负载）：
 /// A：100 次独立 Island（解析+编译+destroy）——建岛/编译成本
-/// B：共享 Island 编译一次 + VM 反复执行 2M 次——运行期与 GC 解耦后的吞吐
+/// B：共享 Island 编译一次 + VM 反复执行 2M 次——运行期与 Gc 解耦后的吞吐
 fn bench() {
     use std::time::Instant;
     // A

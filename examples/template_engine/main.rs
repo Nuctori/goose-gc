@@ -5,7 +5,7 @@
 //! 语义覆盖：全部内置标签 + 60 个过滤器 + 模板继承 + 上下文链 + 宏。
 //!
 //! GOOSE 展示：模板编译（AST 对象图）在 Island 内 → Handle 缓存跨请求复用 →
-//! 渲染（运行期）与 GC 解耦；每请求新模板整体 destroy（区域化）。
+//! 渲染（运行期）与 Gc 解耦；每请求新模板整体 destroy（区域化）。
 //! 与 Go 版（examples/template-go/）同语义同输出（CI diff 门禁）。
 //!
 //! 运行：cargo run --release --example template_engine [--serve]
@@ -260,7 +260,7 @@ fn main() {
         println!("TPL: {tpl} => {out:?}");
     }
     println!(
-        "GOOSE template-engine: {} templates rendered (pongo2 完整核心，AST in GC Islands)",
+        "GOOSE template-engine: {} templates rendered (pongo2 完整核心，AST in Gc Islands)",
         cases.len()
     );
 }

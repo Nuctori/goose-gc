@@ -15,7 +15,7 @@ fn cycle_survives_collect() {
     let h = nest_scope!(nest, |scope| {
         let a = scope.alloc(Node { val: 1, next: None });
         let b = scope.alloc(Node { val: 2, next: None });
-        // 裸指针环：a -> b -> a（字段零侵入，无 GC 标记）
+        // 裸指针环：a -> b -> a（字段零侵入，无 Gc 标记）
         a.with_mut(|a| {
             let p = unsafe { b.as_ptr() };
             a.next = Some(p);

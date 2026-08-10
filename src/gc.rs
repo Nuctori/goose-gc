@@ -1,4 +1,4 @@
-//! 巢内引用 `GC<'scope, T>`：只在 alloc 返回值与 scope 内出现，
+//! 巢内引用 `Gc<'scope, T>`：只在 alloc 返回值与 scope 内出现，
 //! 绝不出现在 struct 字段中（PDR §3.2 设计约束）。
 //!
 //! 访问走闭包 API（C2/HR-1）：`with` / `with_mut` + **对象级**运行期借用标志；
@@ -11,8 +11,8 @@ use crate::nest::Nest;
 
 /// 巢内引用。`'scope` 绑定 scope guard（D1），逃逸被借用检查拦截。
 ///
-/// 非 Copy、非 Clone：每个 GC 是唯一身份（LW-2），避免 Root 注册错位。
-pub struct GC<'scope, T> {
+/// 非 Copy、非 Clone：每个 Gc 是唯一身份（LW-2），避免 Root 注册错位。
+pub struct Gc<'scope, T> {
     pub(crate) nest: &'scope Nest,
     pub(crate) id: u64,
     pub(crate) addr: usize,
@@ -21,7 +21,7 @@ pub struct GC<'scope, T> {
     _marker: PhantomData<&'scope ()>,
 }
 
-impl<'scope, T> GC<'scope, T> {
+impl<'scope, T> Gc<'scope, T> {
     pub(crate) fn from_parts(
         nest: &'scope Nest,
         id: u64,
@@ -29,7 +29,7 @@ impl<'scope, T> GC<'scope, T> {
         generation: u64,
         ptr: NonNull<T>,
     ) -> Self {
-        GC {
+        Gc {
             nest,
             id,
             addr,
@@ -83,7 +83,7 @@ impl<'scope, T> GC<'scope, T> {
 
     /// unsafe 逃生口（C2）。文档化约束：
     /// - 禁止 `ptr::read` 将 T 搬离巢内（否则 destroy 时 double-free）
-    /// - 拿到的裸指针不能用于保活对象（H2：Root 只认 GC<T>）
+    /// - 拿到的裸指针不能用于保活对象（H2：Root 只认 Gc<T>）
     ///
     /// # Safety
     /// 调用方必须保证：不通过 `ptr::read`/`ptr::copy` 搬走 T；
@@ -93,7 +93,7 @@ impl<'scope, T> GC<'scope, T> {
         self.ptr.as_ptr()
     }
 
-    /// 唯一合法出口：GC<T> → Handle<T>（跨边界凭证，弱引用，D2）。
+    /// 唯一合法出口：Gc<T> → Handle<T>（跨边界凭证，弱引用，D2）。
     pub fn export(self) -> crate::Handle<T> {
         crate::Handle {
             nest_id: self.nest.id(),
@@ -104,18 +104,18 @@ impl<'scope, T> GC<'scope, T> {
     }
 }
 
-impl<T> std::fmt::Debug for GC<'_, T> {
+impl<T> std::fmt::Debug for Gc<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GC")
+        f.debug_struct("Gc")
             .field("id", &self.id)
             .field("addr", &self.addr)
             .finish()
     }
 }
 
-impl<T> Drop for GC<'_, T> {
+impl<T> Drop for Gc<'_, T> {
     fn drop(&mut self) {
-        // HI-B：GC 不再持有引用时注销自身 Root（scope 内直调 alloc 后 drop 的对象
+        // HI-B：Gc 不再持有引用时注销自身 Root（scope 内直调 alloc 后 drop 的对象
         // 不会永生；guard drop 时的批量注销对已移除 id 是无操作）。
         self.nest.drop_root_id(self.id);
     }

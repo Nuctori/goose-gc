@@ -3,11 +3,11 @@
 use std::cell::RefCell;
 use std::mem::MaybeUninit;
 
-use crate::gc::GC;
+use crate::gc::Gc;
 use crate::nest::Nest;
 
 /// 作用域守卫：持有 `&Nest`（共享借用，支持嵌套）+ 本 scope 注册的 Root id 列表。
-/// guard drop 时批量注销这些 Root（scope 结束 = 局部 GC 全部失效）。
+/// guard drop 时批量注销这些 Root（scope 结束 = 局部 Gc 全部失效）。
 pub struct ScopeGuard<'a> {
     nest: &'a Nest,
     roots: RefCell<Vec<u64>>,
@@ -27,14 +27,14 @@ impl<'a> ScopeGuard<'a> {
     }
 
     /// 在真空层内分配（D1：'scope 绑定 guard）。
-    pub fn alloc<T>(&self, val: T) -> GC<'a, T> {
+    pub fn alloc<T>(&self, val: T) -> Gc<'a, T> {
         let gc = self.nest.alloc(val);
         self.roots.borrow_mut().push(gc.id);
         gc
     }
 
     /// 逐字段初始化路径（CR-2，推荐）：闭包内必须初始化 T 的所有字段。
-    pub fn alloc_with<T, F>(&self, f: F) -> GC<'a, T>
+    pub fn alloc_with<T, F>(&self, f: F) -> Gc<'a, T>
     where
         F: FnOnce(&mut MaybeUninit<T>),
     {
@@ -44,7 +44,7 @@ impl<'a> ScopeGuard<'a> {
     }
 
     /// 混合精确路径（P2）：`T: Trace` 走精确字段遍历。
-    pub fn alloc_traced<T: crate::trace::Trace>(&self, val: T) -> GC<'a, T> {
+    pub fn alloc_traced<T: crate::trace::Trace>(&self, val: T) -> Gc<'a, T> {
         let gc = self.nest.alloc_traced(val);
         self.roots.borrow_mut().push(gc.id);
         gc

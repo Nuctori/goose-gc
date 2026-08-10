@@ -2,24 +2,24 @@
 
 use goose::{nest_scope, GcVisitor, Nest, Trace};
 
-/// derive(Trace)：`next` 字段（Option<GC<...>>）经精确 trace 报告。
-/// GC 生命周期参数随类型携带（GC<'a, Node<'a>>）。
+/// derive(Trace)：`next` 字段（Option<Gc<...>>）经精确 trace 报告。
+/// Gc 生命周期参数随类型携带（Gc<'a, Node<'a>>）。
 #[derive(Trace)]
 #[allow(dead_code)]
 struct Node<'a> {
     val: i32,
-    next: Option<goose::GC<'a, Node<'a>>>,
+    next: Option<goose::Gc<'a, Node<'a>>>,
 }
 
-/// 精确路径保留：traced 对象经 trace_fn 保活字段边（Option<GC> 的 niche 空洞
-/// 不参与——精确 trace 只读 GC addr，不逐字扫描）。
+/// 精确路径保留：traced 对象经 trace_fn 保活字段边（Option<Gc> 的 niche 空洞
+/// 不参与——精确 trace 只读 Gc addr，不逐字扫描）。
 #[test]
 fn traced_field_ref_survives_collect() {
     let mut nest = Nest::new("traced");
     let _root = nest_scope!(nest, |s| {
         let a = s.alloc_traced(Node { val: 1, next: None });
         let b = s.alloc_traced(Node { val: 2, next: None });
-        a.with_mut(|a| a.next = Some(b)); // GC move 进字段
+        a.with_mut(|a| a.next = Some(b)); // Gc move 进字段
         unsafe { nest.root(&a) }
     });
     nest.collect();
@@ -53,7 +53,7 @@ fn traced_and_conservative_coexist() {
 #[derive(Trace)]
 #[allow(dead_code)]
 struct Bag<'a> {
-    items: Vec<goose::GC<'a, Node<'a>>>,
+    items: Vec<goose::Gc<'a, Node<'a>>>,
     label: String, // 非引用字段跳过
 }
 

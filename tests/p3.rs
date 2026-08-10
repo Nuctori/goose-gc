@@ -43,7 +43,7 @@ fn leak_report_counts_traced_edges() {
     #[derive(goose::Trace)]
     #[allow(dead_code)]
     struct Node<'a> {
-        next: Option<goose::GC<'a, Node<'a>>>,
+        next: Option<goose::Gc<'a, Node<'a>>>,
     }
     let mut nest = Nest::new("traced_stats");
     let _root = nest_scope!(nest, |s| {
@@ -63,7 +63,7 @@ fn leak_report_counts_traced_edges() {
 }
 
 /// F-E/F-C：destroy 后 Root drop 安全（destroy 清 pins → Root::drop unpin no-op）。
-/// （destroy 后 root() 不可达：无 GC 可传——alloc 在 destroy 后 panic 是文档化契约）
+/// （destroy 后 root() 不可达：无 Gc 可传——alloc 在 destroy 后 panic 是文档化契约）
 #[test]
 fn root_drop_after_destroy_safe() {
     let mut nest = Nest::new("root_destroy");

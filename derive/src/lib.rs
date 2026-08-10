@@ -1,6 +1,6 @@
 //! `#[derive(Trace)]` — GOOSE 混合精确路径的可选 opt-in 派生宏。
 //!
-//! 为 struct 生成 `::goose::Trace` 实现：遍历所有 **GC 引用字段**，
+//! 为 struct 生成 `::goose::Trace` 实现：遍历所有 **Gc 引用字段**，
 //! 其余字段跳过（零侵入保持——普通类型不需要此宏，走保守扫描）。
 //!
 //! 支持的字段类型（精确路径）：
@@ -8,7 +8,7 @@
 //! - `*mut T` / `Option<*mut T>` / `Vec<*mut T>`（保守访问值）
 //!
 //! 其余类型（String/i32/Vec<u8>/…）不参与 trace，随宿主对象生死。
-//! **已知 GC 容器（Box/Rc/Arc/RefCell/Mutex/RwLock）会 emit compile_error**（H-2：
+//! **已知 Gc 容器（Box/Rc/Arc/RefCell/Mutex/RwLock）会 emit compile_error**（H-2：
 //! 静默跳过 = 精确路径漏边 → 存活对象被 sweep → UAF；宁可拒绝不可静默）。
 
 use proc_macro::TokenStream;
@@ -17,7 +17,7 @@ use quote::quote;
 use syn::{parse_macro_input, Data, DeriveInput, Fields, Type};
 
 /// 递归收集某字段的访问语句。`access` 是访问该字段的表达式（如 `&self.weapon` 或 `__elem`）。
-/// `errors` 收集编译错误（H-2：不支持的 GC 容器 → compile_error）。
+/// `errors` 收集编译错误（H-2：不支持的 Gc 容器 → compile_error）。
 fn collect_visits(
     ty: &Type,
     access: &TokenStream2,
@@ -51,6 +51,7 @@ fn collect_visits(
                     }
                 }
                 "Gc" | "GC" => {
+                    // 兼容旧拼写
                     out.push(quote! { __v.visit(#access); });
                 }
                 "Vec" => {
@@ -70,17 +71,17 @@ fn collect_visits(
                         }
                     }
                 }
-                // H-2：已知 GC 容器但不支持 → compile_error（静默跳过 = 精确路径漏边 UAF）
+                // H-2：已知 Gc 容器但不支持 → compile_error（静默跳过 = 精确路径漏边 UAF）
                 "Box" | "Rc" | "Arc" | "RefCell" | "Mutex" | "RwLock" => {
                     errors.push(quote! {
                         compile_error!(
-                            "GOOSE: #[derive(Trace)] 不支持该容器（会漏报 GC 引用边，导致精确路径 UAF）。\
-                             请改用直接字段、Option<GC<T>> 或 Vec<GC<T>>，或手写 unsafe impl Trace"
+                            "GOOSE: #[derive(Trace)] 不支持该容器（会漏报 Gc 引用边，导致精确路径 UAF）。\
+                             请改用直接字段、Option<Gc<T>> 或 Vec<Gc<T>>，或手写 unsafe impl Trace"
                         )
                     });
                 }
                 _ => {
-                    // 非 GC 字段（String/数值/自定义无 GC 类型）：跳过（合法）
+                    // 非 Gc 字段（String/数值/自定义无 Gc 类型）：跳过（合法）
                 }
             }
         }
@@ -110,7 +111,7 @@ pub fn derive_trace(input: TokenStream) -> TokenStream {
                 (all, errs)
             }
             Fields::Unnamed(_) | Fields::Unit => {
-                // P6-F2：元组/单元结构体静默空 Trace = 精确路径漏边（含 GC 字段时 UAF）
+                // P6-F2：元组/单元结构体静默空 Trace = 精确路径漏边（含 Gc 字段时 UAF）
                 return syn::Error::new_spanned(
                     name,
                     "GOOSE: #[derive(Trace)] 仅支持命名结构体（元组/单元结构体请手写 unsafe impl Trace）",

@@ -46,6 +46,67 @@ pub fn collect_minor(inner: &mut NestInner) {
 ///   - old 且非 dirty：跳过（不变量：无 young 引用）
 ///   - dirty old 展开发现的 young 压同一栈——主循环继续标记 + 展开（链式不漏）
 ///   - old 的 visited 借用 mark 位（major 全量复位；minor 不 sweep old，无冲突）
+///
+/// mark 模式：Major = 全量展开，Minor = 只 young + dirty old（经 mark_core 统一分派）。
+#[derive(Clone, Copy)]
+enum MarkMode<'a> {
+    Major,
+    Minor {
+        dirty: &'a std::collections::HashSet<u64>,
+    },
+}
+
+/// 统一 mark 主循环（P6 重构：mark / mark_minor 共用——消除重复的逐字扫描体）。
+/// 栈内 id：young 一律标记 + 展开；old 仅 Minor 模式下 dirty 才展开（visited 借用 mark 位）。
+fn mark_core(inner: &NestInner, stats: &mut MarkStats, mut stack: Vec<u64>, mode: MarkMode<'_>) {
+    let heap_end = inner.base as usize + inner.cap;
+    while let Some(id) = stack.pop() {
+        let Some(&idx) = inner.id_index.get(&id) else {
+            continue;
+        };
+        let meta = inner.objects[idx as usize];
+        let hdr = unsafe { &mut *header_of_mut(meta.addr as *mut u8) };
+        match mode {
+            MarkMode::Major => {
+                if hdr.mark != 0 {
+                    continue; // 已标记（置位先行，防环）
+                }
+                hdr.mark = 1;
+            }
+            MarkMode::Minor { dirty } => {
+                if hdr.age >= crate::header::Header::AGE_OLD {
+                    // old：仅 dirty 且未 visited 才展开（找 young 引用）
+                    if !dirty.contains(&id) || hdr.mark != 0 {
+                        continue;
+                    }
+                    hdr.mark = 1; // visited（借用 mark 位）
+                } else {
+                    if hdr.mark != 0 {
+                        continue;
+                    }
+                    hdr.mark = 1;
+                }
+            }
+        }
+        expand_children(inner, &mut stack, meta, hdr, stats, heap_end);
+    }
+}
+
+/// 全量 mark（major）：复位全部 mark 位 + 展开所有可达对象。
+fn mark(inner: &NestInner, stats: &mut MarkStats) {
+    // F-A：先全量复位 mark 位——防上一轮 trace_fn panic 残留导致本轮跳扫
+    for meta in &inner.objects {
+        unsafe { (*header_of_mut(meta.addr as *mut u8)).mark = 0 };
+    }
+    let mut stack: Vec<u64> = inner.roots.iter().copied().collect();
+    stack.extend(inner.pins.keys().copied());
+    mark_core(inner, stats, stack, MarkMode::Major);
+}
+
+/// minor 标记：只处理 young + dirty old（统一 mark_core）。
+/// 展开规则（不变量：old→young 引用只可能来自 with_mut 写 → dirty 集）：
+///   - young（age < OLD）：标记 + 展开；dirty old：展开（找 young 引用）
+///   - 非 dirty old：跳过；dirty old 展开发现的 young 压同一栈，链式不漏
 fn mark_minor(inner: &NestInner, stats: &mut MarkStats, dirty: Vec<u64>) {
     // 只复位 young 的 mark 位（old 的 mark 位在 major 后已清；minor 不碰 old）
     for meta in &inner.objects {
@@ -54,34 +115,11 @@ fn mark_minor(inner: &NestInner, stats: &mut MarkStats, dirty: Vec<u64>) {
             hdr.mark = 0;
         }
     }
-
-    let heap_end = inner.base as usize + inner.cap;
-
-    // 统一工作栈：roots + pins + dirty old（dirty 已在 collect_minor 层 drain）
     let mut stack: Vec<u64> = inner.roots.iter().copied().collect();
     stack.extend(inner.pins.keys().copied());
     stack.extend(dirty.iter().copied());
     let dirty_set: std::collections::HashSet<u64> = dirty.into_iter().collect();
-    while let Some(id) = stack.pop() {
-        let Some(&idx) = inner.id_index.get(&id) else {
-            continue;
-        };
-        let meta = inner.objects[idx as usize];
-        let hdr = unsafe { &mut *header_of_mut(meta.addr as *mut u8) };
-        if hdr.age >= crate::header::Header::AGE_OLD {
-            // old：仅 dirty 且未 visited 才展开（找 young 引用）
-            if dirty_set.contains(&id) && hdr.mark == 0 {
-                hdr.mark = 1; // visited（借用 mark 位）
-                expand_children(inner, &mut stack, meta, hdr, stats, heap_end);
-            }
-            continue;
-        }
-        if hdr.mark != 0 {
-            continue; // 已标记（置位先行，防环）
-        }
-        hdr.mark = 1;
-        expand_children(inner, &mut stack, meta, hdr, stats, heap_end);
-    }
+    mark_core(inner, stats, stack, MarkMode::Minor { dirty: &dirty_set });
 }
 
 /// 展开对象内容找引用（保守逐字 / trace_fn 精确）；新发现的 young 压主栈标记。
@@ -137,140 +175,20 @@ fn expand_children(
 
 /// minor sweep：只处理 young——未标记回收（free-list + drop），标记晋升。
 /// old 不动；dirty 集清空（下轮重新记录）。
-fn sweep_minor(inner: &mut NestInner) {
-    let mut doomed: Vec<(usize, usize, Option<DropKind>)> = Vec::new();
-    for meta in inner.objects.iter().rev() {
-        let hdr = unsafe { &*header_of(meta.addr as *const u8) };
-        if hdr.age < crate::header::Header::AGE_OLD && hdr.mark == 0 {
-            doomed.push((meta.addr, meta.size, hdr.drop_fn));
-        }
-    }
-    for (payload, _, drop_fn) in doomed {
-        call_drop(drop_fn, payload as *mut u8);
-    }
-
-    let mut freed: Vec<FreeBlock> = Vec::new();
-    inner.objects.retain(|meta| {
-        let hdr = unsafe { &mut *header_of_mut(meta.addr as *mut u8) };
-        let is_young = hdr.age < crate::header::Header::AGE_OLD;
-        let keep = !is_young || hdr.mark != 0;
-        if keep {
-            if is_young {
-                // 晋升：young0 → young1 → old（存活过 minor 才晋升）
-                if hdr.age == crate::header::Header::AGE_YOUNG0 {
-                    hdr.age = crate::header::Header::AGE_YOUNG1;
-                } else {
-                    hdr.age = crate::header::Header::AGE_OLD;
-                    // P6-B1：晋升入 dirty——对象可能在 young 期经 with_mut 写入了 young 引用
-                    //（mark_dirty 当时只记 age >= OLD，young 写不记）；晋升后若不展开，
-                    // 下轮 minor 会漏标其 young 目标（活对象被 sweep = UAF）。
-                    inner.dirty.insert(meta.id);
-                }
-            }
-            hdr.mark = 0;
-        } else {
-            let gen = hdr.generation.wrapping_add(1);
-            freed.push(FreeBlock {
-                addr: meta.obj,
-                size: meta.size,
-                gen,
-            });
-        }
-        keep
-    });
-
-    // P6-B1：不再清 dirty——mark_minor 开头已 drain 消费旧记录；
-    // 此处保留（晋升插入的）记录供下轮 minor 展开。
-    if !freed.is_empty() {
-        inner.free_list.extend(freed);
-        merge_free_list(&mut inner.free_list);
-        inner.roots.retain(|id| inner.id_index.contains_key(id));
-        inner
-            .borrows
-            .retain(|id, _| inner.id_index.contains_key(id));
-        rebuild_index(inner);
-    }
-}
-
-fn mark(inner: &NestInner, stats: &mut MarkStats) {
-    // F-A：先全量复位 mark 位——防上一轮 trace_fn panic 残留导致本轮跳扫
-    //（panic 路径残留 mark=1 的对象会被本轮 `mark != 0` 跳过，子对象漏标被 sweep）。
-    for meta in &inner.objects {
-        unsafe { (*header_of_mut(meta.addr as *mut u8)).mark = 0 };
-    }
-
-    let heap_base = inner.base as usize;
-    let heap_end = heap_base + inner.cap;
-
-    let mut stack: Vec<u64> = inner.roots.iter().copied().collect();
-    stack.extend(inner.pins.keys().copied()); // 外部 pin（root/import/with，引用计数）
-    while let Some(id) = stack.pop() {
-        let Some(&idx) = inner.id_index.get(&id) else {
-            continue;
-        };
-        let meta = inner.objects[idx as usize];
-        let hdr = unsafe { &mut *header_of_mut(meta.addr as *mut u8) };
-        if hdr.mark != 0 {
-            continue; // 已标记（置位先行，防环）
-        }
-        hdr.mark = 1;
-
-        // 逐字扫描 payload（8 字节；上界 clamp 到堆末端，M-2）
-        let payload = meta.addr;
-        let size = hdr.size as usize;
-        let scan_end = (payload + round_up8(size)).min(heap_end);
-        stats.objects_scanned += 1;
-
-        // 混合精确路径（P2）：有 trace_fn → 精确字段遍历；否则保守逐字扫描
-        if let Some(trace_fn) = hdr.trace_fn {
-            let mut visitor = crate::trace::GcVisitor {
-                stack: &mut stack,
-                inner,
-                edges: 0,
-            };
-            unsafe { trace_fn(payload as *mut u8, &mut visitor) };
-            stats.edges += visitor.edges; // L-2：精确路径边计入 leak_report
-        } else {
-            let mut off = 0usize;
-            while payload + off + 8 <= scan_end {
-                stats.words_scanned += 1;
-                let word =
-                    unsafe { std::ptr::read_unaligned((payload + off) as *const u64) } as usize;
-                // 拆开三重验证以统计 magic 拦截（误标观测）
-                if word & 0xF != 0 || word < heap_base || word >= heap_end {
-                    off += 8;
-                    continue;
-                }
-                if let Some(&child_idx) = inner.addr_index.get(&word) {
-                    stats.candidates += 1;
-                    let hdr2 = unsafe { &*header_of(word as *const u8) };
-                    if hdr2.is_valid() {
-                        stats.edges += 1;
-                        let child_id = inner.objects[child_idx as usize].id;
-                        stack.push(child_id);
-                    } else {
-                        stats.magic_rejected += 1;
-                    }
-                }
-                off += 8;
-            }
-        }
-    }
-}
-
-/// 清除：从户籍表移除不可达条目（存活表权威，H-5），
-/// 逆分配序调 drop_fn（M-5），未标记块进 free-list（地址复用 + generation 递增）。
-fn sweep(inner: &mut NestInner) {
+/// 统一 sweep 核心（P6 重构：sweep / sweep_minor 共用）。
+/// `young_only`：major = 全对象回收 + 存活者 age 重置 young1；minor = 只回收 young + 晋升。
+fn sweep_core(inner: &mut NestInner, young_only: bool) {
     // 收集待移除（逆序 = 逆分配序）
     let mut doomed: Vec<(usize, usize, Option<DropKind>)> = Vec::new(); // (payload, size, drop_fn)
     for meta in inner.objects.iter().rev() {
         let hdr = unsafe { &*header_of(meta.addr as *const u8) };
-        if hdr.mark == 0 {
+        let sweepable = !young_only || hdr.age < crate::header::Header::AGE_OLD;
+        if sweepable && hdr.mark == 0 {
             doomed.push((meta.addr, meta.size, hdr.drop_fn));
         }
     }
 
-    // 逆分配序调 drop_fn（HR-4：MVP 直接调用，panic 传播；catch_unwind 硬化见 P2）
+    // 逆分配序调 drop_fn（HR-4：panic → abort，防半清状态）
     for (payload, _, drop_fn) in doomed {
         call_drop(drop_fn, payload as *mut u8);
     }
@@ -279,13 +197,27 @@ fn sweep(inner: &mut NestInner) {
     let mut freed: Vec<FreeBlock> = Vec::new();
     inner.objects.retain(|meta| {
         let hdr = unsafe { &mut *header_of_mut(meta.addr as *mut u8) };
-        let keep = hdr.mark != 0;
+        let sweepable = !young_only || hdr.age < crate::header::Header::AGE_OLD;
+        let keep = !sweepable || hdr.mark != 0;
         if keep {
-            hdr.mark = 0;
-            // P4：major 存活者重置 age=young1（不是 old）——保证下轮 minor 能展开全部
-            // 存活者（major 后可能已有 old→young 引用，重置 young1 使下轮 minor 展开防漏标；
-            // 再存活一轮 minor 才晋升 old）。
-            hdr.age = crate::header::Header::AGE_YOUNG1;
+            hdr.mark = 0; // 统一复位（含 old visited 清理）
+            if sweepable {
+                if young_only {
+                    // 晋升：young0 → young1 → old（存活过 minor 才晋升）
+                    if hdr.age == crate::header::Header::AGE_YOUNG0 {
+                        hdr.age = crate::header::Header::AGE_YOUNG1;
+                    } else {
+                        hdr.age = crate::header::Header::AGE_OLD;
+                        // P6-B1：晋升入 dirty——对象可能在 young 期经 with_mut 写入了 young
+                        // 引用（mark_dirty 当时只记 age >= OLD）；晋升后若不展开，下轮 minor
+                        // 漏标其 young 目标（活对象被 sweep = UAF）。
+                        inner.dirty.insert(meta.id);
+                    }
+                } else {
+                    // major：存活者重置 age=young1（下轮 minor 可展开全部，防漏标）
+                    hdr.age = crate::header::Header::AGE_YOUNG1;
+                }
+            }
         } else {
             let gen = hdr.generation.wrapping_add(1); // H-4：地址复用 → gen 递增
             freed.push(FreeBlock {
@@ -297,21 +229,34 @@ fn sweep(inner: &mut NestInner) {
         keep
     });
 
-    // 仅在有回收时做元数据维护（无回收则 objects/索引不变，跳过 O(N) 重建——性能优化）
+    if young_only {
+        // P6-B1：dirty 不清——collect_minor 层 drain 消费旧记录，此处保留晋升新记录
+    } else {
+        inner.dirty.clear(); // major 全量后旧记录无用（且下轮 minor 无 young 引用残留）
+    }
+
+    // 仅在有回收时做元数据维护（无回收则 objects/索引不变，跳过 O(N) 重建）
     if !freed.is_empty() {
-        // 并入 free-list（地址升序 + 合并相邻块，P2 碎片优化）
         inner.free_list.extend(freed);
         merge_free_list(&mut inner.free_list);
-
-        // F-D：清理被回收对象的 root 残留（GC::drop 的 try_borrow 跳过会滞留）
-        // 与 borrows 残留。存活者的 id 保留。
+        // F-D：清理被回收对象的 root/pin/borrow 残留
         inner.roots.retain(|id| inner.id_index.contains_key(id));
+        inner.pins.retain(|id, _| inner.id_index.contains_key(id));
         inner
             .borrows
             .retain(|id, _| inner.id_index.contains_key(id));
-
         rebuild_index(inner);
     }
+}
+
+/// major sweep：全对象回收。
+fn sweep(inner: &mut NestInner) {
+    sweep_core(inner, false);
+}
+
+/// minor sweep：只处理 young（未标记回收 + 存活晋升）；old 不动。
+fn sweep_minor(inner: &mut NestInner) {
+    sweep_core(inner, true);
 }
 
 /// 拆巢：逆分配序 drop 全部对象（内存释放由 `Nest::destroy` 统一 munmap）。

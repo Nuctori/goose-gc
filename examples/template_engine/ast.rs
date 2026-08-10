@@ -1,11 +1,11 @@
-//! AST 节点：**精确路径**（P2）——`#[derive(Trace)]` + `GC<'a, Node<'a>>` 字段。
-//! 子节点引用是 GC（自包含 nest，`with` 安全解引用）——渲染/求值全程**零 unsafe**
+//! AST 节点：**精确路径**（P2）——`#[derive(Trace)]` + `Gc<'a, Node<'a>>` 字段。
+//! 子节点引用是 Gc（自包含 nest，`with` 安全解引用）——渲染/求值全程**零 unsafe**
 //! （唯一 unsafe 点：岛内字符串缓冲读取 `str_of`，集中一处）。
 //!
-//! 兄弟链表用 `children: Vec<GC>`（GC 非 Copy——链表 next 无法双持；Vec 天然有序）。
+//! 兄弟链表用 `children: Vec<Gc>`（Gc 非 Copy——链表 next 无法双持；Vec 天然有序）。
 
+use goose::Gc;
 use goose::Trace;
-use goose::GC;
 
 // 模板节点 tag
 pub const T_TEXT: i32 = 0; // 文本（s）
@@ -62,7 +62,7 @@ pub const OP_OR: i32 = 12;
 pub const OP_NEG: i32 = 20;
 pub const OP_NOT: i32 = 21;
 
-/// 节点（精确路径）：子节点为 `GC<'a, Node<'a>>`——`with` 安全解引用，编译期验证存活。
+/// 节点（精确路径）：子节点为 `Gc<'a, Node<'a>>`——`with` 安全解引用，编译期验证存活。
 /// `s` 为岛内字符串缓冲地址（usize——避免 derive 的 *mut 分支；str_of 集中读取）。
 #[derive(Trace)]
 pub struct Node<'a> {
@@ -72,11 +72,11 @@ pub struct Node<'a> {
     pub f: f64,
     pub s: usize,
     pub s_len: u32,
-    pub a: Option<GC<'a, Node<'a>>>,
-    pub b: Option<GC<'a, Node<'a>>>,
-    pub c: Option<GC<'a, Node<'a>>>,
+    pub a: Option<Gc<'a, Node<'a>>>,
+    pub b: Option<Gc<'a, Node<'a>>>,
+    pub c: Option<Gc<'a, Node<'a>>>,
     /// 顺序子节点（模板 body / 列表元素 / 实参等）。
-    pub children: Vec<GC<'a, Node<'a>>>,
+    pub children: Vec<Gc<'a, Node<'a>>>,
 }
 
 impl<'a> Node<'a> {
@@ -92,7 +92,7 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// 顺序遍历子节点（安全：GC::with 嵌套闭包；`f` 收到 `&Node<'a>`——HRTB 瞬时引用）。
+    /// 顺序遍历子节点（安全：Gc::with 嵌套闭包；`f` 收到 `&Node<'a>`——HRTB 瞬时引用）。
     pub fn for_each<R>(&self, mut f: impl FnMut(&Node<'a>) -> R) {
         for child in &self.children {
             child.with(|c| f(c));
