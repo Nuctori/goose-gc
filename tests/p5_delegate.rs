@@ -37,7 +37,7 @@ fn h_map_reads_value() {
         nest.export_raw::<Node>(n as usize).unwrap()
     });
     let hd: H<Node> = nest.delegate(&h);
-    let v = hd.map(|n| node_val(n));
+    let v = hd.map(node_val);
     assert_eq!(v, Some(42), "H.map 应取到值");
     nest.destroy();
 }
@@ -73,7 +73,7 @@ fn h_stale_handle_maps_none() {
     nest.collect(); // 全部不可达 → 回收（Handle 失效）
     let hd: H<Node> = nest.delegate(&h);
     assert_eq!(
-        hd.map(|n| node_val(n)),
+        hd.map(node_val),
         None,
         "失效 Handle 的 H 应 map None"
     );
@@ -109,8 +109,8 @@ fn h_is_copy() {
     });
     let hd: H<Node> = nest.delegate(&h);
     let hd2 = hd; // Copy
-    assert_eq!(hd.map(|n| node_val(n)), Some(7));
-    assert_eq!(hd2.map(|n| node_val(n)), Some(7));
+    assert_eq!(hd.map(node_val), Some(7));
+    assert_eq!(hd2.map(node_val), Some(7));
     nest.destroy();
 }
 
