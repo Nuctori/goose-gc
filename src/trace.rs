@@ -25,17 +25,18 @@ pub struct GcVisitor<'a> {
 }
 
 impl GcVisitor<'_> {
-    /// 报告一个 GC 引用（精确路径的推荐方式）。
+    /// 报告一个 GC 引用（精确路径的推荐方式）。携带 generation 校验（H-3：
+    /// 陈旧 GC 字段（子对象已 sweep、地址被新对象复用）不误报为新对象）。
     pub fn visit<T>(&mut self, gc: &GC<'_, T>) {
-        self.push_addr(gc.addr);
+        self.push_addr(gc.addr, Some(gc.generation));
     }
 
-    /// 报告一个裸指针（保守方式：把值当潜在地址）。
+    /// 报告一个裸指针（保守方式：把值当潜在地址，无 generation 信息）。
     pub fn visit_raw(&mut self, ptr: *mut u8) {
-        self.push_addr(ptr as usize);
+        self.push_addr(ptr as usize, None);
     }
 
-    fn push_addr(&mut self, addr: usize) {
+    fn push_addr(&mut self, addr: usize, generation: Option<u64>) {
         let heap_base = self.inner.base as usize;
         let heap_end = heap_base + self.inner.cap;
         if addr & 0xF != 0 || addr < heap_base || addr >= heap_end {
@@ -47,6 +48,12 @@ impl GcVisitor<'_> {
         let hdr = unsafe { &*header_of(addr as *const u8) };
         if !hdr.is_valid() {
             return;
+        }
+        // H-3：精确路径的 generation 校验（GC 字段自带的 gen 与对象头一致才压栈）
+        if let Some(gen) = generation {
+            if hdr.generation != gen {
+                return;
+            }
         }
         let child_id = self.inner.objects[idx as usize].id;
         self.stack.push(child_id);

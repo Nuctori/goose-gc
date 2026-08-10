@@ -25,7 +25,7 @@ fn bench_collect_pause(n: usize) -> f64 {
     nest_scope!(nest, |s| {
         for _ in 0..n {
             let g = s.alloc(0u64);
-            roots.push(nest.root(&g));
+            roots.push(unsafe { nest.root(&g) });
         }
     });
     let t0 = Instant::now();

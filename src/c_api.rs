@@ -256,8 +256,9 @@ pub unsafe extern "C" fn gn_alloc_dtor(
         if !nest.is_alive() {
             return std::ptr::null_mut();
         }
-        // HR-1/H-2：size 预检（堆可用空间），溢出/超限/堆满返回 NULL
-        if size > nest.available() {
+        // HR-1/H-2 + F-O：size 预检（含 header_off+Header::SIZE+对齐余量 ≈ size+72），
+        // 溢出/超限/堆满返回 NULL（碎片化下 available 可能 ≥ size 但无整块容纳 total）
+        if size.saturating_add(crate::header::Header::SIZE + 16) > nest.available() {
             return std::ptr::null_mut();
         }
         let drop_fn = dtor.map(DropKind::C);

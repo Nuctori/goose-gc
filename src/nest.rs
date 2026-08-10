@@ -124,7 +124,7 @@ impl Nest {
         }
     }
 
-    /// 对象级借用结束（panic 路径也保证调用）。
+    /// 对象级借用结束（panic 路径也保证调用）。归零即删（L-1：borrows 不累积）。
     pub(crate) fn end_borrow(&self, id: u64, write: bool) {
         let mut b = self.inner.borrow_mut();
         let e = b.borrows.entry(id).or_insert(0);
@@ -132,6 +132,9 @@ impl Nest {
             *e = 0;
         } else {
             *e = e.saturating_sub(1);
+        }
+        if *e == 0 {
+            b.borrows.remove(&id); // L-1：归零即删，防元数据单调增长
         }
     }
 
@@ -530,10 +533,14 @@ impl Nest {
         }
     }
 
-    /// Rust 侧外部 Root（H2）：`let r = nest.root(&gc);` —— guard drop 时自动 unpin。
-    /// 不借用 Nest（与 Handle 同级），可在 scope 外跨 collect 保活；
+    /// Rust 侧外部 Root（H2）：`let r = unsafe { nest.root(&gc) };` —— guard drop 时自动 unpin。
+    /// 不借用 Nest（与 Handle 同级），可在 scope 外跨 collect 保活。
+    ///
+    /// # Safety
     /// 约束：`r` 存活期间 Nest 必须存活（drop 顺序：先 r 后 nest）。
-    pub fn root<T>(&self, gc: &GC<'_, T>) -> Root {
+    /// 违反（先 drop Nest 再 drop Root）→ `Root::drop` 解引用已释放内存 = UB（F-C）。
+    /// destroy 后 drop Root 安全（pins 已清，unpin no-op）。
+    pub unsafe fn root<T>(&self, gc: &GC<'_, T>) -> Root {
         self.pin_id(gc.id);
         Root::new(self, gc.id)
     }
@@ -582,8 +589,12 @@ impl Root {
 impl Drop for Root {
     fn drop(&mut self) {
         if !self.nest.is_null() {
-            // SAFETY: 约束要求 Root drop 前 Nest 存活
-            unsafe { (&*self.nest).unpin_id(self.id) };
+            // F-C 防御：Nest 存活时执行 unpin（destroy 后 pins 已清，unpin no-op）；
+            // 若 Nest 结构体已 drop（违反 unsafe 契约）则此处悬垂——由调用方保证顺序。
+            let n = unsafe { &*self.nest };
+            if n.is_alive() {
+                n.unpin_id(self.id);
+            }
         }
     }
 }

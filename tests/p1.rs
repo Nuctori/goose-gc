@@ -100,7 +100,7 @@ fn leak_report_stats() {
     let _root = nest_scope!(nest, |s| {
         let a = s.alloc(1u64);
         let _b = s.alloc(2u64);
-        nest.root(&a) // pin a → collect 扫描 a
+        unsafe { nest.root(&a) } // pin a → collect 扫描 a
     });
     nest.collect();
     let stats = nest.leak_report();
@@ -137,7 +137,7 @@ fn field_ref_survives_collect_via_root() {
             }
         });
         a.with_mut(|a| a.next = unsafe { b.as_ptr() });
-        nest.root(&a) // 外部 Root：guard drop 后 a 仍被 pin
+        unsafe { nest.root(&a) } // 外部 Root：guard drop 后 a 仍被 pin
     });
     // scope 结束：a、b 失去 scope root；a 经 root 保活
     nest.collect();

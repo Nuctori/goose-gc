@@ -8,6 +8,8 @@
 //! - `*mut T` / `Option<*mut T>` / `Vec<*mut T>`（保守访问值）
 //!
 //! 其余类型（String/i32/Vec<u8>/…）不参与 trace，随宿主对象生死。
+//! **已知 GC 容器（Box/Rc/Arc/RefCell/Mutex/RwLock）会 emit compile_error**（H-2：
+//! 静默跳过 = 精确路径漏边 → 存活对象被 sweep → UAF；宁可拒绝不可静默）。
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -15,7 +17,13 @@ use quote::quote;
 use syn::{parse_macro_input, Data, DeriveInput, Fields, Type};
 
 /// 递归收集某字段的访问语句。`access` 是访问该字段的表达式（如 `&self.weapon` 或 `__elem`）。
-fn collect_visits(ty: &Type, access: &TokenStream2, out: &mut Vec<TokenStream2>) {
+/// `errors` 收集编译错误（H-2：不支持的 GC 容器 → compile_error）。
+fn collect_visits(
+    ty: &Type,
+    access: &TokenStream2,
+    out: &mut Vec<TokenStream2>,
+    errors: &mut Vec<TokenStream2>,
+) {
     match ty {
         Type::Path(p) => {
             let seg = p.path.segments.last().unwrap();
@@ -23,13 +31,20 @@ fn collect_visits(ty: &Type, access: &TokenStream2, out: &mut Vec<TokenStream2>)
                 "Option" => {
                     if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
                         if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
-                            // 包一层 if let Some
                             let inner_access = quote! { __opt };
                             let mut inner_visits = Vec::new();
-                            collect_visits(inner, &inner_access, &mut inner_visits);
+                            let mut inner_errors = Vec::new();
+                            collect_visits(
+                                inner,
+                                &inner_access,
+                                &mut inner_visits,
+                                &mut inner_errors,
+                            );
+                            errors.extend(inner_errors);
+                            let visits = inner_visits.clone();
                             out.push(quote! {
                                 if let Some(__opt) = #access {
-                                    #( #inner_visits )*
+                                    #( #visits )*
                                 }
                             });
                         }
@@ -43,17 +58,29 @@ fn collect_visits(ty: &Type, access: &TokenStream2, out: &mut Vec<TokenStream2>)
                         if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
                             let elem_access = quote! { __elem };
                             let mut elem_visits = Vec::new();
-                            collect_visits(inner, &elem_access, &mut elem_visits);
+                            let mut elem_errors = Vec::new();
+                            collect_visits(inner, &elem_access, &mut elem_visits, &mut elem_errors);
+                            errors.extend(elem_errors);
+                            let visits = elem_visits.clone();
                             out.push(quote! {
                                 for __elem in #access {
-                                    #( #elem_visits )*
+                                    #( #visits )*
                                 }
                             });
                         }
                     }
                 }
+                // H-2：已知 GC 容器但不支持 → compile_error（静默跳过 = 精确路径漏边 UAF）
+                "Box" | "Rc" | "Arc" | "RefCell" | "Mutex" | "RwLock" => {
+                    errors.push(quote! {
+                        compile_error!(
+                            "GOOSE: #[derive(Trace)] 不支持该容器（会漏报 GC 引用边，导致精确路径 UAF）。\
+                             请改用直接字段、Option<GC<T>> 或 Vec<GC<T>>，或手写 unsafe impl Trace"
+                        )
+                    });
+                }
                 _ => {
-                    // 非 GC 字段：跳过
+                    // 非 GC 字段（String/数值/自定义无 GC 类型）：跳过（合法）
                 }
             }
         }
@@ -70,18 +97,19 @@ pub fn derive_trace(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let name = &input.ident;
 
-    let visits = match &input.data {
+    let (visits, errors) = match &input.data {
         Data::Struct(s) => match &s.fields {
             Fields::Named(fields) => {
                 let mut all = Vec::new();
+                let mut errs = Vec::new();
                 for f in &fields.named {
                     let fname = f.ident.as_ref().unwrap();
                     let access = quote! { &self.#fname };
-                    collect_visits(&f.ty, &access, &mut all);
+                    collect_visits(&f.ty, &access, &mut all, &mut errs);
                 }
-                all
+                (all, errs)
             }
-            Fields::Unnamed(_) | Fields::Unit => Vec::new(),
+            Fields::Unnamed(_) | Fields::Unit => (Vec::new(), Vec::new()),
         },
         Data::Enum(_) | Data::Union(_) => {
             return syn::Error::new_spanned(
@@ -96,6 +124,7 @@ pub fn derive_trace(input: TokenStream) -> TokenStream {
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     quote! {
+        #( #errors )*
         unsafe impl #impl_generics ::goose::Trace for #name #ty_generics #where_clause {
             fn trace(&self, __v: &mut ::goose::GcVisitor<'_>) {
                 #( #visits )*

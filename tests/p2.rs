@@ -20,7 +20,7 @@ fn traced_field_ref_survives_collect() {
         let a = s.alloc_traced(Node { val: 1, next: None });
         let b = s.alloc_traced(Node { val: 2, next: None });
         a.with_mut(|a| a.next = Some(b)); // GC move 进字段
-        nest.root(&a)
+        unsafe { nest.root(&a) }
     });
     nest.collect();
     assert_eq!(nest.live_count(), 2, "traced 字段边经精确 trace 保留");
@@ -42,7 +42,7 @@ fn traced_and_conservative_coexist() {
         });
         // plain 引用 traced：保守扫描 plain 的裸指针字段 → 报 traced 地址
         plain.with_mut(|p| p.next = unsafe { traced.as_ptr() } as *mut Plain);
-        nest.root(&plain) // pin plain（保守路径），traced 经其字段边存活
+        unsafe { nest.root(&plain) } // pin plain（保守路径），traced 经其字段边存活
     });
     nest.collect();
     assert_eq!(nest.live_count(), 2, "traced + 保守对象共存保留");
@@ -67,10 +67,47 @@ fn traced_vec_of_gc() {
             items: vec![item1, item2],
             label: "pack".to_string(),
         });
-        nest.root(&bag)
+        unsafe { nest.root(&bag) }
     });
     nest.collect();
     assert_eq!(nest.live_count(), 3, "Vec<Gc> 内元素经 trace 保留");
+    nest.destroy();
+}
+
+/// F-A 回归：trace_fn panic 残留 mark 位后，下一次 collect 必须正确标记（mark 入口复位）。
+#[test]
+fn trace_panic_then_collect_recovers() {
+    struct PanicTrace {
+        next: *mut PanicTrace,
+        boom: bool,
+    }
+    unsafe impl Trace for PanicTrace {
+        fn trace(&self, _v: &mut GcVisitor<'_>) {
+            if self.boom {
+                panic!("trace boom");
+            }
+        }
+    }
+    let mut nest = Nest::new("panic_trace");
+    let _root = nest_scope!(nest, |s| {
+        let a = s.alloc_traced(PanicTrace {
+            next: std::ptr::null_mut(),
+            boom: true,
+        });
+        let b = s.alloc_traced(PanicTrace {
+            next: std::ptr::null_mut(),
+            boom: false,
+        });
+        a.with_mut(|a| a.next = unsafe { b.as_ptr() });
+        unsafe { nest.root(&a) }
+    });
+    // 第一次 collect：trace(a) panic（mark 入口已复位；panic 中断在 mark，sweep 未执行）
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nest.collect())).is_err());
+    // 第二次 collect：mark 入口全量复位 → a 重新扫描 → 再次 panic（F-A 修复验证：
+    // 若不复位，残留 mark=1 会让 a 跳过、b 被误 sweep → 下一次不再 panic 且 live 错误）
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nest.collect())).is_err());
+    // panic 从未进入 sweep → 无错误回收（修复前 b 会被误回收）
+    assert_eq!(nest.live_count(), 2, "trace panic 不得导致错误回收");
     nest.destroy();
 }
 
@@ -95,7 +132,7 @@ fn manual_trace_impl() {
             next: std::ptr::null_mut(),
         });
         a.with_mut(|a| a.next = unsafe { b.as_ptr() });
-        nest.root(&a)
+        unsafe { nest.root(&a) }
     });
     nest.collect();
     assert_eq!(nest.live_count(), 2, "手写 Trace 精确路径保留");

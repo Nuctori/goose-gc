@@ -32,7 +32,7 @@ fn stress_mixed_sizes_with_roots() {
         // 每轮：1 个大对象 pin 存活 + 若干小对象
         let handle = nest_scope!(nest, |s| {
             let big = s.alloc(Blob([i; 8]));
-            roots.push(nest.root(&big));
+            roots.push(unsafe { nest.root(&big) });
             for _ in 0..10 {
                 let _ = s.alloc(i);
             }

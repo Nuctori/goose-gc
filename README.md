@@ -101,8 +101,24 @@ nest.destroy();                // 幂等；忘记调用由 Drop 兜底
 其余类型继续走保守路径（零侵入承诺不变）。
 
 - `#[derive(Trace)]` 支持字段：`Gc<T>` / `Option<Gc<T>>` / `Vec<Gc<T>>` / `*mut T` / `Option<*mut T>`
-- 手写 `unsafe impl Trace` 亦可（`visitor.visit(&gc)` / `visitor.visit_raw(ptr)`）
-- **已知限制**：trace 读在 Miri(Tree Borrows) 下报「read forbidden」——这是 TB 对 raw 指针 + &mut + 重建 & 的严格性（与保守扫描的纯 raw 读不同）；实机正确（普通测试 43 全绿）。CI Miri 集合不含 p2（traced 测试）
+- **不支持容器（Box/Rc/Arc/RefCell/Mutex/RwLock）编译期拒绝**（compile_error——静默跳过 = 精确路径漏边 UAF）
+- 手写 `unsafe impl Trace` 亦可（`visitor.visit(&gc)` / `visitor.visit_raw(ptr)`）；trace 报告携带 generation 校验
+- **已知限制**：trace 读在 Miri(Tree Borrows) 下报「read forbidden」——TB 对 raw 指针 + &mut + 重建 & 的严格性（实机正确）。CI Miri 集合不含 p2
+
+## 跨领域交叉审计（范畴论 / 形式逻辑 / 算法 CS / 系统工程）
+
+4 视角审计报告：`docs/audit-cross/`。已修复：
+
+| ID | 发现 | 修复 |
+| --- | --- | --- |
+| F-C/H-1 | `Root` 无生命周期 → drop 顺序违规 = safe-code UAF | `root()` 标 **unsafe** + `Root::drop` is_alive 防御 |
+| F-A | trace_fn panic 残留 mark 位 → 下轮跳扫 → 活对象子图误回收 | mark 入口全量复位 + 回归测试 |
+| H-2 | derive 对 Box/Rc 等容器静默漏边 → 精确路径 UAF | 容器类型 compile_error |
+| H-3 | 精确路径缺 generation 校验 | `visit` 携带 generation 比对 |
+| F-O | C 侧 available() 预检 vs total 不符 → 碎片时 abort | 预检含 header+对齐余量 |
+| F-D/L-1 | sweep 不清理 R/B、borrows 归零不删 → 元数据累积 | sweep retain + 归零即删 |
+
+**通过项（多视角确认）**：Frame 性质（岛间隔离）、Handle section-retraction 恒等律、GC::drop try_borrow 跳过安全、with panic 守恒、混合路径边交叉正确。
 
 ## 基准（release，Windows 单线程）
 

@@ -28,6 +28,12 @@ pub fn collect(inner: &mut NestInner) {
 }
 
 fn mark(inner: &mut NestInner, stats: &mut MarkStats) {
+    // F-A：先全量复位 mark 位——防上一轮 trace_fn panic 残留导致本轮跳扫
+    //（panic 路径残留 mark=1 的对象会被本轮 `mark != 0` 跳过，子对象漏标被 sweep）。
+    for meta in &inner.objects {
+        unsafe { (*header_of_mut(meta.addr as *mut u8)).mark = 0 };
+    }
+
     let heap_base = inner.base as usize;
     let heap_end = heap_base + inner.cap;
 
@@ -123,6 +129,13 @@ fn sweep(inner: &mut NestInner) {
     // 并入 free-list（地址升序 + 合并相邻块，P2 碎片优化）
     inner.free_list.extend(freed);
     merge_free_list(&mut inner.free_list);
+
+    // F-D：清理被回收对象的 root 残留（GC::drop 的 try_borrow 跳过会滞留）
+    // 与 borrows 残留。存活者的 id 保留。
+    inner.roots.retain(|id| inner.id_index.contains_key(id));
+    inner
+        .borrows
+        .retain(|id, _| inner.id_index.contains_key(id));
 
     rebuild_index(inner);
 }
