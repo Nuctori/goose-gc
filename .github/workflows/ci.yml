@@ -40,6 +40,17 @@ jobs:
           fi
           echo "E2E 对比通过：14 个表达式三端求值结果一致"
 
+      - name: E2E 模板引擎对比（pongo2 完整核心：Rust GOOSE vs Go，82 模板）
+        run: |
+          cargo run --release --example template_engine | grep "^TPL:" > /tmp/tpl-rust.txt
+          go run examples/template-go/main.go | grep "^TPL:" > /tmp/tpl-go.txt
+          if ! diff /tmp/tpl-rust.txt /tmp/tpl-go.txt; then
+            echo "模板引擎输出不一致"
+            exit 1
+          fi
+          echo "E2E 模板引擎对比通过：82 行输出一致（全部标签 + 60 过滤器 + 继承 + 宏）"
+          cargo run --release --example template_engine -- --serve
+
       - name: 生产集成验证（请求循环 + 分代 + 泄漏 + 长跑）
         run: |
           cargo test --release --test production

@@ -5,13 +5,21 @@ use std::marker::PhantomData;
 /// 跨边界引用。**弱引用**：不保活对象，`collect()` 后可能失效（`with` 返回 `None`）。
 /// `T` 仅为类型标记（防错用）：`PhantomData<fn(T)>`（逆变）不传播 `T` 的生命周期——
 /// Handle 是值（nest_id+addr+generation），与 scope 生命周期无关。
-#[derive(Clone, Copy)]
 pub struct Handle<T> {
     pub(crate) nest_id: u64,
     pub(crate) addr: usize,
     pub(crate) generation: u64,
     pub(crate) _marker: PhantomData<fn(T)>,
 }
+
+// 手动 Clone/Copy：无条件（derive 会对 PhantomData<fn(T)> 误传播 T: Clone——
+// Handle 是纯值（nest_id+addr+generation），与 T 的任何 trait 无关）。
+impl<T> Clone for Handle<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Handle<T> {}
 
 impl<T> Handle<T> {
     /// 被引用对象的 payload 地址（诊断/测试/export_raw 反向用）。

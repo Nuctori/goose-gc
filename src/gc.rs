@@ -71,6 +71,16 @@ impl<'scope, T> GC<'scope, T> {
         }
     }
 
+    /// payload 地址（诊断/测试/export_raw 反向用）。
+    pub fn addr(&self) -> usize {
+        self.addr
+    }
+
+    /// 稳定 id（诊断）。
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// unsafe 逃生口（C2）。文档化约束：
     /// - 禁止 `ptr::read` 将 T 搬离巢内（否则 destroy 时 double-free）
     /// - 拿到的裸指针不能用于保活对象（H2：Root 只认 GC<T>）

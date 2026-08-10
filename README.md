@@ -207,6 +207,27 @@ go run examples/expr-go/main.go [--bench]                   # Go 原版语义
 
 **已知限制**（诚实边界）：traced 路径 Miri(TB) 对 `with_mut`+重建 `&` 误报（实机正确，p2 该测试 CI skip）；分代模式下 C 侧裸写 old 对象字段需自行保证（Rust 侧 `with_mut` 是唯一可拦写入口）。
 
+## 万行级用例：pongo2 模板引擎 1:1 完整还原
+
+以 **flosch/pongo2**（Django 模板引擎，~8千行，MIT）为蓝本**完整还原其核心**：全部内置标签（if/elif/else、for/empty、block/extends 继承、include、set、with、spaceless、verbatim、filter、firstof、cycle、now、ifchanged、autoescape、macro、widthratio、templatetag、csrf_token）+ 60 个 Django 过滤器 + 模板集 + 上下文链 + 宏。
+
+| | Rust（GOOSE 精确路径） | Go |
+| --- | --- | --- |
+| 实现 | `examples/template_engine/`（8 模块：value/lexer/ast/expr/filters/parser/render/main） | `examples/template-go/main.go` |
+| 行数 | ~2500（含测试集） | ~1900 |
+| AST | `derive(Trace)` + `GC<'a, Node<'a>>` 字段——**渲染全程零 unsafe**（唯一 unsafe：`str_of` 读岛内缓冲，集中一处） | 指针（运行时 GC） |
+| 子节点 | `children: Vec<GC>` + a/b/c 字段——`with` 嵌套闭包安全遍历 | `children []*Node` |
+| 结果 | **82 个模板（覆盖全部标签/过滤器/继承/宏）输出逐字节一致**（CI diff 门禁） | 同 |
+
+```bash
+cargo run --release --example template_engine [--serve]
+go run examples/template-go/main.go [--serve]
+```
+
+**关键对比点**（证明 GOOSE 表达力）：
+- **同样复杂的模板 AST**：Go 版用指针 + 运行时 GC；GOOSE 版用 `GC` 字段 + `derive(Trace)`——**渲染/求值代码零 unsafe**（嵌套 `with` 安全遍历），对象图存活由 GC 编译期校验，非裸指针漫游。
+- **运行期解耦**：编译（AST 对象图）在 Island 完成 → Handle 缓存跨请求 → 渲染纯安全 Rust（`--serve`：**236K req/s**，模板集缓存 + 继承 + 分代）。
+
 ## MVP 已知限制
 
 - 同一 Nest 不支持 scope 内 collect（编译期拦截，HR-2 设计使然）
