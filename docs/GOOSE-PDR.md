@@ -230,7 +230,7 @@ pub struct Handle<T> { nest_id: u64, addr: *mut u8, generation: u64, _m: Phantom
 ```rust
 macro_rules! nest_scope {
     ($nest:expr, |$scope:ident| $body:block) => {{
-        let __guard = $nest.enter();   // enter(&mut self) 排他借用
+        let __guard = $nest.enter();   // enter(&self) 共享借用（嵌套 scope 合法）
         let $scope  = &__guard;        // 'scope 绑定 guard，逃逸被借用检查拦截（D1）
         $body                          // __guard drop 时注销本 scope 全部 Root
     }};
@@ -418,7 +418,7 @@ gn_nest_destroy(nest);                               /* 拆巢：dtor + 节点�
 ### 8.1 P0（MVP 必须）
 
 1. `Nest`：专用 mmap 堆 + 保序户籍表 + 对象头（magic / drop_fn / size / mark / u64 generation）+ **零填充 + 逐字段初始化**
-2. `ScopeGuard`：`enter(&mut self)`，`guard.alloc`（D1）
+2. `ScopeGuard`：`enter(&self)`（嵌套合法），`guard.alloc`（D1）
 3. `GC<'scope, T>`：生命周期 + 稳定 id + 闭包 API（with/with_mut + 借用标志），`as_ptr()` unsafe 逃生口
 4. `nest_scope!`：闭包参数宏，guard 生命周期绑定
 5. Mark/Sweep：迭代 mark + visited；sweep 逆分配序 drop + 移除存活表；bitmap 校验（可 P1）

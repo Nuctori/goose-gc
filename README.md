@@ -124,11 +124,11 @@ nest.destroy();                // 幂等；忘记调用由 Drop 兜底
 
 | 指标 | 数值 | 说明 |
 | --- | --- | --- |
-| alloc 吞吐 | 3.0M obj/s | 16B 对象，含 mmap 写入 + 户籍登记 |
-| collect STW | **17.5 ms / 50K 对象** | mark 逐字扫描 O(堆字节)；阶段性小堆可接受，帧循环需分代（P2） |
-| churn（alloc+collect 循环） | 3.7M obj/s | free-list 复用生效 |
+| alloc 吞吐 | 4.9M obj/s | 16B 对象，含 mmap 写入 + 户籍登记（5 采样中位） |
+| collect STW | **2.8 ms / 50K 对象** | mark 逐字扫描 O(堆字节) + 无回收跳过索引重建（5 采样中位） |
+| churn（alloc+collect 循环） | 4.2M obj/s | free-list 复用生效 |
 
-`cargo bench --bench gc` 复现。
+`cargo bench --bench gc` 复现（多采样取中位数）。
 
 ## MVP 已知限制
 

@@ -61,8 +61,10 @@ fn mark(inner: &mut NestInner, stats: &mut MarkStats) {
             let mut visitor = crate::trace::GcVisitor {
                 stack: &mut stack,
                 inner,
+                edges: 0,
             };
             unsafe { trace_fn(payload as *mut u8, &mut visitor) };
+            stats.edges += visitor.edges; // L-2：精确路径边计入 leak_report
         } else {
             let mut off = 0usize;
             while payload + off + 8 <= scan_end {
@@ -126,18 +128,21 @@ fn sweep(inner: &mut NestInner) {
         keep
     });
 
-    // 并入 free-list（地址升序 + 合并相邻块，P2 碎片优化）
-    inner.free_list.extend(freed);
-    merge_free_list(&mut inner.free_list);
+    // 仅在有回收时做元数据维护（无回收则 objects/索引不变，跳过 O(N) 重建——性能优化）
+    if !freed.is_empty() {
+        // 并入 free-list（地址升序 + 合并相邻块，P2 碎片优化）
+        inner.free_list.extend(freed);
+        merge_free_list(&mut inner.free_list);
 
-    // F-D：清理被回收对象的 root 残留（GC::drop 的 try_borrow 跳过会滞留）
-    // 与 borrows 残留。存活者的 id 保留。
-    inner.roots.retain(|id| inner.id_index.contains_key(id));
-    inner
-        .borrows
-        .retain(|id, _| inner.id_index.contains_key(id));
+        // F-D：清理被回收对象的 root 残留（GC::drop 的 try_borrow 跳过会滞留）
+        // 与 borrows 残留。存活者的 id 保留。
+        inner.roots.retain(|id| inner.id_index.contains_key(id));
+        inner
+            .borrows
+            .retain(|id, _| inner.id_index.contains_key(id));
 
-    rebuild_index(inner);
+        rebuild_index(inner);
+    }
 }
 
 /// 拆巢：逆分配序 drop 全部对象（内存释放由 `Nest::destroy` 统一 munmap）。

@@ -22,6 +22,8 @@ pub unsafe trait Trace {
 pub struct GcVisitor<'a> {
     pub(crate) stack: &'a mut Vec<u64>,
     pub(crate) inner: &'a NestInner,
+    /// 本次 trace 报告的确认边数（L-2：leak_report 对精确路径也统计）。
+    pub(crate) edges: u64,
 }
 
 impl GcVisitor<'_> {
@@ -56,6 +58,7 @@ impl GcVisitor<'_> {
             }
         }
         let child_id = self.inner.objects[idx as usize].id;
+        self.edges += 1; // L-2：精确路径边计数（leak_report）
         self.stack.push(child_id);
     }
 }

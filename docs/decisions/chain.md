@@ -347,3 +347,102 @@
 - Alternatives: 全量过程日志（用户两次否决：成本膨胀）；每 2-3 轮前置审计批次（用户否决：频率过高）；放弃跑分（否决：需成本回归护栏）
 - Confidence: high（CI 实测数据 + 用户三轮修正入链）
 - Date: 2026-08-10T13:05:00.000Z
+
+## D-045: 跨领域审计修复批次（root unsafe / collect panic-safe / derive compile_error / generation 校验 / C 预检 / sweep 清理） [Accepted]
+- Context: D-043 启动的 4 视角交叉审计产出落盘 D:/goose/docs/audit-cross/audit-cross-1..4.md（范畴论/形式逻辑/CS/系统工程，已核实存在）；多视角共识发现：F-C/H-1 Root 无生命周期参数 → `drop(nest)` 先于 `drop(root)` 是 safe-code UAF（可编译反例，范畴论+形式逻辑双确认）；F-A collect 非 panic-safe（trace_fn panic 残留 mark 位 → 下轮 collect 跳扫 → 活对象子图被回收）；H-2 derive(Trace) 对 Box/Rc/Arc/RefCell 等容器静默漏边 → 精确路径 UAF；H-3 精确路径缺 generation 校验（visit 只传 addr，陈旧 GC 字段误报）；F-O C 侧 available() 预检 vs total 不符 → 碎片时 abort 而非 NULL；F-D/L-1 sweep 不清理 R/B + borrows 归零不删（元数据累积）。已核实修复代码：nest.rs:543 `pub unsafe fn root`、scan.rs:31 collect 前全量复位 mark 位、derive/src/lib.rs:73-76 容器 compile_error、trace.rs:28-54 visit 带 generation 校验、c_api.rs:259 size+72 预检
+- Decision: 全部修复落地：root() 改 unsafe（F-C/H-1，测试调用点批量 unsafe 包裹）；collect 前复位全部 mark 位 + F-A 回归测试（trace panic 后 collect 恢复）；derive 对已知 GC 容器 emit compile_error（H-2）；GcVisitor.visit 携带 generation 校验（H-3）；C 侧 size 预检含 header+对齐余量（F-O）；sweep 清理 R/B 集合 + borrows 归零删条目（F-D/L-1）。44 测试 + clippy + C 集成全绿
+- Rationale: 多视角共识 = 高置信（两个独立视角确认同一问题）；unsafe 标注把 safe-code UAF 变成编译期强制；compile_error 把静默漏边变编译错误；mark 复位防"半标状态回收活对象"；生成式校验防地址复用误报
+- Alternatives: 保持 root safe + 文档约束（否决：可编译反例存在）；derive 静默跳过容器（否决：精确路径 UAF）；不修 F-D/L-1（否决：长运行元数据累积）
+- Confidence: high（4 份报告存在 + 修复代码逐项核实 + 44 测试）
+- Date: 2026-08-10T21:18:31.000Z
+
+## D-046: 智能增益方向——4 数学家报告（verify-gate / 真值状态寄存器 / 工作记忆分配器 / 计划外化器） [Accepted]
+- Context: 用户"我希望数学家目前能更多考虑的是'怎么样的工具可以帮助ai增加智能'"（convlog 2137 行）；上一轮数学审计证明成本优化是第二位的；4 份新报告落盘 C:/Users/Nuctori/.pi/agent/sessions/_analysis/reports/mathA-intelligence-verify.md / mathB-intelligence-state.md / mathC-intelligence-memory.md / mathD-intelligence-plan.md（已核实存在）；统一论点：agent 智能瓶颈是认识论的（epistemic）——在陈旧/未验证/被稀释/不可检查的信念上推理，不是推理能力
+- Decision: 数学舰队 4 新视角全部对准智能增益：决策层 verify-gate（VOI=ΔP·C_w−C_v，VERIFY/GUESS/ASK 三态 + EIG 选观察）；事实层真值状态寄存器（F0 文件 hash+eol / F1 git / F2 构建，staleness 加权账本）；注意力层工作记忆分配器（热事实集 ~5K token，75× 聚焦）；规划层计划外化器（计划 DAG + 回放验证）
+- Rationale: 第一轮实测证明瓶颈不是成本而是信念精度（edit 错率 31%、guess-unknown 16%、v(t) 随 C 衰减 3.9×）；四个工具把隐式衰减的心智状态转成显式、机器维护、验证过的状态
+- Alternatives: 继续成本优化/压缩方向（否决：用户明确转向智能增益）；单工具方案（否决：四层各自独立缺口）
+- Confidence: high（4 报告落盘 + 主 agent 独立复核报告引用的脚本可运行）
+- Date: 2026-08-10T21:18:31.000Z
+
+## D-047: 工具选型主攻——pi-state-register 真值状态寄存器（mathB 优先） [Accepted]
+- Context: 用户"给个具体工具的思路，和优先级"（convlog 2356 行）；主 agent 三句话结论：主攻 = 真值状态寄存器（mathB，最小 diff、最大杠杆、别人都建立在它上面）；形态 = pi 扩展 ~200 行，挂在工具边界（与现有 RE-READ REQUIRED / REDUNDANT 守卫同一包装层），toolResult 复用 ctx_patch 已返回的 preimage md5（零新埋点）
+- Decision: 工具落地优先级：① pi-state-register（真值状态寄存器）主攻 ② verify-gate（mathA）次之 ③ 工作记忆分配器（mathC）/计划外化器（mathD）后置；排序原则"先治错行动、再治注意力"
+- Rationale: mathB 最小 diff（复用已有 md5 埋点）+ 最大杠杆（verify-gate 等建立在真值事实之上）；edit 错行动（31% 错率）成本高于注意力稀释，故先治错行动
+- Alternatives: verify-gate 主攻（否决：依赖真值事实，应在寄存器之后）；工作记忆分配器主攻（否决：注意力是二阶问题）
+- Confidence: medium（选型已定，工具未实现，落地优先级可能随实现难度调整）
+- Date: 2026-08-10T21:18:31.000Z
+
+## D-048: 真值状态寄存器使用保证——三级强制（关键事实放工具接受条件，不靠注入自觉） [Accepted]
+- Context: 用户"这个真值状态寄存器，如何确保ai会去'使用'"（convlog 2360 行）；注入文本无法保证使用（模型可无视上下文任何一段）；pi 已有先例 RE-READ REQUIRED / File modified since read 守卫工作正常（模型不重读 edit 就失败）
+- Decision: 设计原则：关键事实永远不放进注入文本，放进工具的接受条件（使用由工具对动作的响应决定，不由模型自觉决定）；三级强制：L1 工具前置检查（主，edit/ctx_patch 提交时机械比对注册哈希 vs 磁盘哈希，不一致硬错误 FILE STALE）/ L2 动作门控（merge/push/带代码 answer 前 stale 警告或阻塞）/ L0 注入（辅助软提示，不再是唯一通道）；最小版只是加宽已有守卫
+- Rationale: 由构造保证（不验证就过不去）而非模型自觉——行为塑造让模型学会主动用，但设计不依赖它；已验证机制拓宽从"单文件 mtime 追踪"到"全事实任意写路径任意时刻"
+- Alternatives: 只靠注入提醒（否决：可被无视，正是用户质疑的命门）；全量强制门控（否决：误伤合法流程，L0 软提示保留解释层）
+- Confidence: high（先例 RE-READ REQUIRED 已实证有效，设计为加宽该机制）
+- Date: 2026-08-10T21:18:31.000Z
+
+## D-049: 状态寄存器插件架构——三层分离（观察者/注入器/门卫）+ fail-open [Accepted]
+- Context: 用户「作为插件，最正确的做法是什么」「就是插件如果生产就绪，希望通用化的同时控制副作用，那么最正确的行为」（convlog 2366/2374 行，已核实）；主 agent 读 pi 扩展 API（tool_call 可拦截+改参、tool_result 可改结果、context 可注入消息）后给出完整架构答案（convlog 2378 行）
+- Decision: state-register 插件按三层分离：OBSERVER（tool_result → 解析 hash/mtime/git 输出 → 更新注册表；turn_end 账目对账+持久化——只读、永不阻塞、零风险）/ INJECTOR（context 钩子仅在存在 stale 事实时注入 ≤2 行差量——只加信息、不改现有内容）/ GATE（tool_call 拦截 edit 族陈旧写入 → block——默认关闭，按度量逐级启用）；任何一环出错必须 fail-open
+- Rationale: 生产就绪 = 通用化（不绑定具体工具）+ 副作用可控（写路径默认不启用、拦截默认关闭）；fail-open 保证插件故障不破坏主流程（延续 D-048「最小版只是加宽已有守卫」）
+- Alternatives: 门卫默认全开（否决：误伤合法流程）；只做注入提醒（否决：可被无视——D-048 已证注入不保证使用）
+- Confidence: medium（设计经用户两轮追问定型并被 D-052 选型延续，插件未实现）
+- Date: 2026-08-10T13:37:25.000Z
+
+## D-050: 审计模型暂不切换——同模型 + prompt 盲区校准（维度⑥机制完整性 + 维度⑦运行时行为） [Accepted]
+- Context: 用户「不同模型先不考虑，先从prompt优化。同时收尾小事」（convlog 2382 行，已核实）；同模型审计漏过两个真实架构缺陷：L0 增量机制断线（D-035 实证）+ print 模式 agent_end handler 被丢弃（D-037 实证）；已核实 pi-pair v1.0.10（commit 2c6a71d）：agents/decision-auditor.md:105-106 新增两维度、test/ 27 测试全过（vitest 独立复跑 27 pass 0 fail）、package.json version=1.0.10、git tag 对齐
+- Decision: 不引入 PI_PAIR_AUDITOR_MODEL（D-036 Alternatives 的换模型方案被用户裁决搁置）；改从审计 prompt 层校准：五维度后追加维度⑥ 机制完整性（验证触发链路每环有实际调用点、防死代码/断线）与维度⑦ 运行时行为 vs 声明（阻塞/异步声明在 print/TUI/RPC 各模式成立或明确标注差异）；协议 + L1 任务文本同步 + 接线守卫断言（+3 asserts）防退化；随 v1.0.10 发布
+- Rationale: 换模型成本高且非必要——两个实证盲区本质是协议检查项缺失（断线没查调用链、模式差异没查运行模式），prompt 维度校准直接堵洞、零新依赖；接线守卫静态断言防未来 prompt 优化把维度删丢
+- Alternatives: 换不同模型审计（用户否决：先不考虑）；保持五维度不校准（否决：两个真实缺陷已被同模型审计者全部 passed 放过）
+- Confidence: high（v1.0.10 已发布、27 测试独立复跑全过、两维度文本已核实存在）
+- Date: 2026-08-10T13:37:25.000Z
+
+## D-051: 工具收敛通解——两种操作（声明/检查），推断表全废 [Accepted]
+- Context: 用户「其实得思考一件事，这种工具之前的'不内敛'，是否有'通解'」（convlog 2464 行，已核实）；主 agent 论证（convlog 2468 行）：工具互相漏水根源 = 都在做推断（要表格/阈值/校准，现实永远比表格多一个 case 而必然发散）；通解 = 接口收敛为两种操作——声明（declare：工具结果带出 hash/sha/测试通过 =「这个事实我刚验证过」）+ 检查（check：动作执行前，前置条件 vs 已声明事实，不一致就停）；闭包性质：任何新需求 = 新前置条件或新声明，语言不长新机制；判断标准「新 bug 靠加 if 分支解决 = 不内敛；靠加前置条件/声明解决 = 收敛」；补丁坍缩表：CRLF 归一 → edit 契约规则、window-coverage → 死（全文件哈希覆盖）、REDUNDANT RE-READ 守卫 → 精确声明（已读 = 哈希仍匹配）、verify-gate 乘子 → 检查免费不需算、m_a 突变率表 → 删（stale = 主体被写入后未再验证，全句号）、CVDM theta → 声明层失职不是压缩层的活
+- Decision: 采纳通解原则作为工具设计准则：所有注入类/门控类工具收敛为「声明 + 检查」两种操作；推断类表格（m_a 突变率目录、verify-gate 乘子、CVDM theta 阈值）一律弃用，改为「写入后未再验证即 stale」的机械规则；pi 内置 edit 的 oldText 字节核对 = 该机制的既有雏形
+- Rationale: 推断必然发散（每张表最终坍缩成声明/检查）；检查免费（哈希比对微秒级）→ verify-gate 的 VOI 计算失意义；热会话压缩 = 净亏损（D-041）→ 巨型输出不进上下文是声明层职责、压缩层不该补
+- Alternatives: 继续打补丁/加阈值（否决：用户问的正是通解，补丁摞补丁因机制缺了）；维持各工具独立推断表（否决：必然发散）
+- Supersedes: 修正 D-046 mathB 的 staleness 加权账本（m_a 突变率表删除，改机械规则）；部分修正 D-042 的压缩触发方向（theta 阈值属推断层、热会话下压缩净亏损——与 D-041 一致；冷/热测量与成本记账功能保留，测量/门控作用域见下轮确认）
+- Confidence: medium（原则已论证并采纳，落地为 D-052 的 preconditions.ts 未实现、回放验证未跑，成立性待实证）
+- Date: 2026-08-10T13:37:25.000Z
+
+## D-052: 工具落地主攻——preconditions.ts 最小契约扩展 + 回放验证门槛 [Accepted]
+- Context: 用户「好，那么接下来的工作推荐是什么」（convlog 2472 行，convlog 末条用户消息）；主 agent 推荐（convlog 2474 行）：① preconditions.ts 契约扩展（~120 行——tool_result → 声明：read/ctx_read/ctx_patch 结果带出的 hash/mtime 记入 path→版本；tool_call → 检查：edit/ctx_edit/ctx_patch 执行前 stat 目标文件，声明版本 ≠ 当前 → 拦「FILE CHANGED since read」；一个检查点盖住全部写工具、不 override 任何工具；fail-open：无记录/stat 失败 → 放行交 pi 内置守卫）② 回放验证（127 会话误报率必须 = 0 才启用拦截；同时量化 215 次 oldText-not-found 中有多少会被预拦）③ 顺手：buildAuditTask 路径修复 + D-044 补 Supersedes 注释；明确不做：CVDM / verify-gate / WM 分配器 / plan 外化器（全是推断类）
+- Decision: 工具落地主线 = preconditions.ts 最小契约扩展（D-048 三级强制 L1 检查 + D-049 GATE 的统一落地）；验收门槛 = 回放 127 会话误报率 = 0 + 预拦率量化，不达标不启用拦截层（声明层照跑、零风险）；D-047 选型修正：pi-state-register 坍缩为声明/检查契约，不建独立推断表
+- Rationale: 通解（D-051）下注册表/verify-gate 等全部坍缩为声明+检查；最小 diff（~120 行、单检查点）+ 零推断 + fail-open 风险可控；回放验证给「通解成立性」以实证（预拦率/误报率两个数字），与 D-039/D-045 先例「子代理自报不可信、主 agent 独立复跑」一致
+- Alternatives: 继续独立实现 pi-state-register（否决：m_a 突变率推断违背 D-051）；做 CVDM 压缩工具（否决：声明层失职不该由压缩层补，D-041 热会话净亏损）；verify-gate 先行（否决：依赖真值事实，应在契约扩展之后）
+- Supersedes: D-047 的具体形态修正（真值状态寄存器 → preconditions.ts 声明/检查契约；「先治错行动、再治注意力」排序意图保留）
+- Confidence: medium（推荐为 convlog 末条、用户未明确拍板；方向与 D-048/D-049/D-051 一致，实现与回放验证未开始）
+- Date: 2026-08-10T13:37:25.000Z
+
+## D-053: 工具选型——只装社区最正确的 pi-lean-edit（弃自研 preconditions.ts，fail-open→fail-closed 反转） [Accepted]
+- Context: 用户「不是应该只安装一个最正确的吗」（convlog 2496 行，已核实）；社区调研确认 8 个同类实现（pi-read-before-write / pi-lean-edit / pi-hash-anchored-edit / fresh-reads / since / pi-behavior-control / Qwen Code priorReadEnforcement / Hermes stale 检测），主流内核独立收敛到同一机制；主 agent 读 pi-lean-edit 源码三文件（snapshot-store/edit-tool/read-tool）后判定机制最对；已核实 node_modules/pi-lean-edit/ 存在、src/index.ts registerTool name="read"/"edit"（override 内置工具）、.pi/agent/settings.json packages 含 "npm:pi-lean-edit"；安装走 npm 手动装（pi 不在 allowlist）+ settings 注册
+- Decision: 放弃 D-052 的自研 preconditions.ts，改为只装社区包 pi-lean-edit（模型用行号+newText 引用、不引 oldText → anchor-miss 失败类从构造上消失；写前逐行比对快照 vs 磁盘 → stale 即拒；直接 override read/edit/write 无绕过；快照在扩展内存、零上下文污染；纯逐行精确比对、无启发式阈值）；唯一偏差 = fail-closed（没读过就拒绝）——采纳并明确为哲学反转：通解不变量「只基于验证过的事实行动」优先于 D-048/D-049 的 fail-open（Qwen 内核同款哲学）；D-052 的回放验收门槛（误报率=0 才启用）意图延续为 lean-edit 自带 metrics（/lean-edit-stats failure rate + chars saved）观测
+- Rationale: 通解（D-051）是判据不是实现——社区已独立收敛到同一机制（Qwen/Hermes 印证），自研 120 行 vs 装成熟包，装包更省且获社区维护；「测 2-3 个再定」是过度谨慎，读源码挑机制最对者即可；fail-closed 比 fail-open 更符合「验证过才行动」（fail-open 的放行 = 无守卫写路径）
+- Alternatives: 自研 preconditions.ts（D-052 原案，否决：社区已有等价实现）；测 2-3 个再选（否决：过度谨慎）；保留 pi-diff 继续用（否决：hashline 哈希装饰读污染上下文）
+- Supersedes: D-052 的自研实现路径（preconditions.ts → 装 pi-lean-edit；回放验收门槛改为 lean-edit 自带 metrics 观测）；修正 D-048/D-049 的 fail-open 原则（本工具作用域内 fail-closed）
+- Confidence: high（settings.json + node_modules + registerTool 三处独立核实一致）
+- Date: 2026-08-10T14:22:50.000Z
+
+## D-054: 三向工具冲突裁决——移除 pi-diff + pi-di18n（215 次 oldText 失败根因翻转） [Accepted]
+- Context: 冒烟测试实证 pi 对同名工具硬失败「Tool "edit" conflicts with pi-diff」（convlog 2568 行）；pi-diff = 社区 hash-anchored-edit（LINE#HASH 协议：edit-guard tool_call 拦截 + hashline 哈希装饰读），pi-di18n 是 read 本地化薄壳（createReadTool）——三者（含 lean-edit）override read/edit/write 三向冲突；关键根因翻转：215 次「oldText not found」= 已装 pi-diff 的 edit-guard 事后拦截逼模型重读形成重试循环，非 pi 内置 edit 失败（convlog 2538/2548 行，源码级分析）；依赖扫描：无任何已装包依赖 pi-diff/pi-di18n（包依赖空，唯一命中 pi-di18n 自引用）；apply_patch 由 pi-diff 提供（已核实 dist/core/apply-patch.js 存在）；用户「（pi-lean-edit vs pi-diff）是不是有冲突」「ok继续」（convlog 2564/2566 行）；已核实 settings.json packages 现含 npm:pi-lean-edit、不再含 @heyhuynhgiabuu/pi-diff 与 pi-di18n
+- Decision: 移除 pi-diff + pi-di18n，保留 pi-lean-edit 为唯一 read/edit/write override 者；接受功能损失：apply_patch 工具消失（语料仅 3 次使用）+ read 工具标签本地化（纯 UI 中文化）让位；生效行为：edit 变范围引用（行号+newText）、写前快照逐行比对（stale → file stale, read again）、read 带行号+续读提示、编辑后快照自动失效
+- Rationale: 同名工具硬失败 → 必须二选一；lean-edit 从构造上消灭 anchor-miss 失败类，pi-diff 的 guard/hashline/diff 渲染三样全被覆盖（替代度 3/4）；pi-di18n 是正交功能（中文化）因 read 名冲突让位，非替代；215 次失败根因翻转修正了 D-052 Context 的「反应式失败」诊断（实为 pi-diff 拦截所致）
+- Alternatives: 保留 pi-diff 弃 lean-edit（否决：hashline 污染上下文 + edit-guard 正是 215 次重试循环来源）；保留 di18n 弃 lean-edit（否决：i18n 纯 UI 损失远小于编辑正确性收益）
+- Confidence: high（settings.json 已核实；pi-diff 源码 apply-patch 已核实；215 次根因翻转为源码级分析）
+- Date: 2026-08-10T14:22:50.000Z
+
+## D-055: apply_patch 判定不必要——不装替代（净收益移除） [Accepted]
+- Context: 用户「apply_patch 思考下是必要的吗」「apply_patch 作为单个原语，社区有没有更好的实现」（convlog 2592/2594 行，已核实）；主 agent 实证：2 天 127 会话 apply_patch 仅用 3 次；已核实 pi 内核无 apply_patch（全 dist 无注册）、apply_patch 由 pi-diff 提供（dist/core/apply-patch.js 存在）；其两个卖点已被覆盖：多文件一次改 → pi 并行工具调用（同 turn 可同时 edit/write 多文件）、跨文件原子性 → agent 不需要（git 兜底 + 单文件修复重试）；add/delete/move → shell mv/rm（走 allowlist）
+- Decision: apply_patch 判定不必要，不装任何替代，接受其随 pi-diff 移除而消失；从通解（D-051）看它是唯一没有检查的写原语（oldText 可选、不锚定任何前置验证），移除 = 去掉一条无守卫的写路径；社区替代方向（unified diff + git apply / Codex 式 diff 文本）均不如已装的 per-file 结构化范围编辑（lean-edit edits[]、lean-ctx ctx_patch）
+- Rationale: 使用率极低（3 次/127 会话）+ 功能被并行调用与 shell 覆盖 + 无守卫写路径违背「所有写路径都有检查」原则；模型少一个选择 = 更少分叉（行为更收敛）
+- Alternatives: 保留 apply_patch（否决：3 次使用 + 无检查 + 卖点已被覆盖）；装 unified diff + git apply 替代（否决：模型生成 diff 再 apply 多一跳，笨重）
+- Confidence: high（pi 内核无 apply_patch + pi-diff 有 apply_patch 均代码级核实；3 次使用为语料统计自报）
+- Date: 2026-08-10T14:22:50.000Z
+
+## D-056: lean 家族下一步优先级——ctx_knowledge > allow_paths > 工具表面积治理 [Accepted]
+- Context: 用户「lean家族还有什么很值得弄的」（convlog 2598 行，已核实）；主 agent 实测（convlog 2602-2608 行）：① ctx_knowledge 永久记忆工具存在但完全没用过（「No knowledge stored for this project yet」）——thinking 分类 recall-context 仅 1.0%（跨会话零记忆，审计实证）、mathC 热事实缺持久化侧、旧 plan 每轮重读不被采纳；② config.toml 只有 allowlist、无 allow_paths/extra_roots——跨根操作全被拦（冒烟实测 path escapes project root → bridge 回退，ctx_find 42% 错误率的一部分来源）；③ 工具 schema 固定成本 5675 tok/会话 + 3 个未用工具
+- Decision: 按序推进：① ctx_knowledge(action=remember) 喂决策链（52 条）、已验证事实、项目约定、常错教训（如「edit 前必须 read」）——跨会话记忆 = 纯智能增益，模型不用每轮重建世界观，对应审计实证第二大瓶颈（第一陈旧信念已被 pi-lean-edit 解决）；② config.toml 加 allow_paths 列常用根（D:\goose / C:\Users\Nuctori / X:\Temp / D:\react / D:\node）——具体摩擦、零风险、马上可做；③ 工具表面积治理（移未用工具减固定 schema 成本，通解应用：少选择 = 少分叉）
+- Rationale: 记忆缺失是审计实证的第二大智能瓶颈且零风险收益；allow_paths 修的是真实摩擦（跨根全被拦）；表面积治理省固定成本（5675 tok/会话 schema）
+- Alternatives: 先做 allow_paths（否决：摩擦修复 vs 智能增益，ctx_knowledge 杠杆更大）；先做工具清理（否决：先填记忆再减面，顺序依赖）
+- Confidence: medium（实测状态部分为自报；排序为工作推荐、用户未明确拍板「去做」——D-047/D-052 先例：推荐即入链，落地待下轮）
+- Date: 2026-08-10T14:22:50.000Z
