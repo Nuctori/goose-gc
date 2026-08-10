@@ -239,6 +239,8 @@ go run examples/expr-go/main.go [--bench]                   # Go 原版语义
 | 基准 | alloc 3.4M/s · collect STW 7ms/50K · churn 3.2M/s · **分代 1.85×** | ✅ |
 | 三平台 | ubuntu（test/clippy/C/E2E/生产/fuzz）+ Miri + windows（test/cdylib/C/32-bit） | ✅ 全绿 |
 
+**生产就绪状态**：仓库已公开（https://github.com/Nuctori/goose-gc）；crates.io 发布 dry-run 通过（`goose-derive` 可发布；`goose-gc` 需 derive 先发布——需要 crates.io token 实际执行）。诚实边界：核心已验证（66 测试 + CI 5 job + fuzz + Miri + 32-bit + 万行级 E2E + 分代 + 模板引擎 236K req/s），但**尚无真实生产项目集成**——1.0 标定前应跑 1-2 个真实场景。
+
 **已知限制**（诚实边界）：traced 路径 Miri(TB) 对 `with_mut`+重建 `&` 误报（实机正确，p2 该测试 CI skip）；分代模式下 C 侧裸写 old 对象字段需自行保证（Rust 侧 `with_mut` 是唯一可拦写入口）。
 
 ## 万行级用例：pongo2 模板引擎 1:1 完整还原
