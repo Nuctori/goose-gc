@@ -1,0 +1,31 @@
+[package]
+name = "goose-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+goose-gc = { path = ".." }
+
+[[bin]]
+name = "ffi_seq"
+path = "fuzz_targets/ffi_seq.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expr_parse"
+path = "fuzz_targets/expr_parse.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

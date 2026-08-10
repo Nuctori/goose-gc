@@ -57,6 +57,29 @@ jobs:
       - name: bench 冒烟
         run: cargo bench --bench gc
 
+      - name: 32-bit check（i686）
+        run: |
+          rustup target add i686-unknown-linux-gnu
+          cargo check --target i686-unknown-linux-gnu --tests
+
+  fuzz:
+    name: Fuzz 冒烟（nightly + cargo-fuzz）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nightly
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Fuzz 冒烟（ffi_seq + expr_parse）
+        run: |
+          cargo +nightly fuzz build
+          cargo +nightly fuzz run ffi_seq -- -runs=2000
+          cargo +nightly fuzz run expr_parse -- -runs=2000
+
   miri:
     name: Miri（Tree Borrows，nightly）
     runs-on: ubuntu-latest
@@ -71,8 +94,8 @@ jobs:
       - name: Miri（Tree Borrows）
         run: |
           MIRIFLAGS="-Zmiri-tree-borrows" cargo +nightly miri test --lib \
-            --test basic --test c_api --test p1 --test p3 --test p4_generational --test smoke --test steps -- \
-            --skip leak_report_counts_traced_edges
+            --test basic --test c_api --test p1 --test p2 --test p3 --test p4_generational --test smoke --test steps -- \
+            --skip leak_report_counts_traced_edges --skip traced_field_ref_survives_collect
 
   windows:
     name: Windows（test + cdylib + C 集成）
@@ -88,6 +111,11 @@ jobs:
 
       - name: Build cdylib (MSVC)
         run: cargo build --release
+
+      - name: 32-bit check（i686-msvc）
+        run: |
+          rustup target add i686-pc-windows-msvc
+          cargo check --target i686-pc-windows-msvc --tests
 
       - name: Setup MSYS2 (mingw gcc)
         uses: msys2/setup-msys2@v2

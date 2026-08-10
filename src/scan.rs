@@ -22,7 +22,7 @@ pub struct MarkStats {
 /// 迭代 mark（显式工作栈，HI-5/M-1：防环无限递归 + 深图栈溢出）。
 pub fn collect(inner: &mut NestInner) {
     let mut stats = MarkStats::default();
-    mark(inner, &mut stats);
+    mark(&*inner, &mut stats);
     sweep(inner);
     inner.last_stats = stats;
 }
@@ -32,7 +32,7 @@ pub fn collect(inner: &mut NestInner) {
 /// Lua 5.4/5.5 语义：young 存活晋升，old→young 引用由写记录集保活。
 pub fn collect_minor(inner: &mut NestInner) {
     let mut stats = MarkStats::default();
-    mark_minor(inner, &mut stats);
+    mark_minor(&*inner, &mut stats);
     sweep_minor(inner);
     inner.last_stats = stats;
 }
@@ -44,7 +44,7 @@ pub fn collect_minor(inner: &mut NestInner) {
 ///   - old 且非 dirty：跳过（不变量：无 young 引用）
 ///   - dirty old 展开发现的 young 压同一栈——主循环继续标记 + 展开（链式不漏）
 ///   - old 的 visited 借用 mark 位（major 全量复位；minor 不 sweep old，无冲突）
-fn mark_minor(inner: &mut NestInner, stats: &mut MarkStats) {
+fn mark_minor(inner: &NestInner, stats: &mut MarkStats) {
     // 只复位 young 的 mark 位（old 的 mark 位在 major 后已清；minor 不碰 old）
     for meta in &inner.objects {
         let hdr = unsafe { &mut *header_of_mut(meta.addr as *mut u8) };
@@ -84,7 +84,7 @@ fn mark_minor(inner: &mut NestInner, stats: &mut MarkStats) {
 /// 展开对象内容找引用（保守逐字 / trace_fn 精确）；新发现的 young 压主栈标记。
 #[allow(clippy::too_many_arguments)]
 fn expand_children(
-    inner: &mut NestInner,
+    inner: &NestInner,
     stack: &mut Vec<u64>,
     meta: ObjectMeta,
     hdr: &mut crate::header::Header,
@@ -184,7 +184,7 @@ fn sweep_minor(inner: &mut NestInner) {
     }
 }
 
-fn mark(inner: &mut NestInner, stats: &mut MarkStats) {
+fn mark(inner: &NestInner, stats: &mut MarkStats) {
     // F-A：先全量复位 mark 位——防上一轮 trace_fn panic 残留导致本轮跳扫
     //（panic 路径残留 mark=1 的对象会被本轮 `mark != 0` 跳过，子对象漏标被 sweep）。
     for meta in &inner.objects {

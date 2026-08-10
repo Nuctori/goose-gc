@@ -1,5 +1,6 @@
 [workspace]
 members = [".", "derive"]
+exclude = ["fuzz"] # cargo-fuzz 独立 workspace（libfuzzer-sys 需 nightly）
 resolver = "2"
 
 [package]
