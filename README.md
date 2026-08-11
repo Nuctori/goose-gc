@@ -89,6 +89,8 @@ let _pin = unsafe { nest.pin(&h) };  // PinGuard drop 时解除（须先于 Nest
 **`*mut` 解引用是语言级 unsafe**（编译器无法证明对象由 Island 保活）——不可消除，但可不出现在业务代码。
 两者不可兼得：Rust 类型系统做不到「普通类型 + 安全指针解引用」。
 
+**`Gc` 字段必须配 `Trace`**（实验实证）：`Gc.addr` 在 struct 里的偏移不保证 16 对齐——保守扫描的 16 对齐过滤会跳过它 → 活对象被回收（UAF）。`#[derive(Trace)]` 精确读取 Gc 字段（无关偏移）是硬性要求；手写 `unsafe impl Trace` 等价。
+
 **字节级初始化约束**（保守扫描的诚实边界）：Rust 1.9x 起 `Option<*mut T>` 无 null niche（16 字节）——写 `None` 时 payload 字节抽象机未定义 → Miri 报 UB（实机无害）。被扫描对象须字节级初始化：引用字段用 `*mut T`（None = `null_mut()`）或 `Option<NonNull<T>>`；分配用 `alloc_with` 逐字段写全。
 
 ## 分代 GC（P4）
