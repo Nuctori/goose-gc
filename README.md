@@ -5,7 +5,7 @@
 > 在 Rust 的内存管理汪洋中，圈出一片语义真空层（Nest/巢）。
 > 巢内只谈概念（字面语义），巢外只谈资源（资源语义），`collect`/`destroy` 由外部驱动。
 
-MIT · [仓库](https://github.com/Nuctori/goose-gc) · [PDR](docs/GOOSE-PDR.md) · 66 测试 + CI 5 job 全绿
+MITNC-1.0 · [仓库](https://github.com/Nuctori/goose-gc) · [PDR](docs/GOOSE-PDR.md) · 66 测试 + CI 5 job 全绿
 
 ---
 

@@ -2,7 +2,7 @@
 name = "goose-derive"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license-file = "../LICENSE"
 description = "GOOSE Trace derive — 混合精确路径的可选 opt-in 派生宏"
 repository = "https://github.com/Nuctori/goose-gc"
 
